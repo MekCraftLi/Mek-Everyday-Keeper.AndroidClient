@@ -1,5 +1,6 @@
 package com.mekcraft.everydaykeeper.worker
 
+import android.app.AlarmManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -10,6 +11,8 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
+import android.os.PowerManager
+import android.os.SystemClock
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.mekcraft.everydaykeeper.MainActivity
@@ -25,9 +28,12 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
 
 data class DaemonRuntimeStatus(
     val running: Boolean = false,
@@ -49,7 +55,11 @@ object DaemonStateHolder {
 
 class KeeperDaemonService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val tickMutex = Mutex()
+    private val stopped = AtomicBoolean(false)
     private var loopJob: Job? = null
+    @Volatile
+    private var lastTickElapsedMs: Long = -1L
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -64,57 +74,133 @@ class KeeperDaemonService : Service() {
             return START_NOT_STICKY
         }
 
-        val notif = buildNotification("定时采样已启动（每 ${SettingsStore(this).load().screenshotIntervalSec}s）")
+        stopped.set(false)
+        val settings = SettingsStore(this).load()
+        val intervalMs = (settings.screenshotIntervalSec.coerceIn(15, 3600)) * 1000L
+        val notif = buildNotification("定时采样已启动（每 ${settings.screenshotIntervalSec}s）")
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             startForeground(NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
         } else {
             startForeground(NOTIF_ID, notif)
         }
 
+        DaemonStateHolder.update { it.copy(running = true) }
+
+        if (intent?.action == ACTION_TICK) {
+            scope.launch {
+                runTickGuarded(minGapMs = intervalMs / 2)
+            }
+        }
+
         if (loopJob?.isActive != true) {
-            DaemonStateHolder.update { it.copy(running = true) }
             loopJob = scope.launch {
-                while (isActive) {
-                    val settings = SettingsStore(this@KeeperDaemonService).load()
-                    val intervalMs = (settings.screenshotIntervalSec.coerceIn(15, 3600)) * 1000L
-                    try {
-                        val summary = SyncWorker.runOnce(
-                            this@KeeperDaemonService,
-                            captureTimedScreenshot = settings.timedScreenshotEnabled,
-                        )
-                        val cap = summary.timedCapture
-                        val capTxt = cap?.detail ?: if (settings.timedScreenshotEnabled) "未触发" else "已关闭定时截屏"
-                        val errTxt = summary.errors.joinToString("; ")
-                        DaemonStateHolder.update { cur ->
-                            cur.copy(
-                                running = true,
-                                tickCount = cur.tickCount + 1,
-                                lastTickAtMs = System.currentTimeMillis(),
-                                capturedCount = cur.capturedCount + if (cap?.status == CaptureStatus.CAPTURED) 1 else 0,
-                                lastCaptureDetail = capTxt,
-                                lastError = errTxt,
-                            )
-                        }
-                        val hhmmss = SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date())
-                        updateNotification("$hhmmss · $capTxt · 上传统计:事件${summary.eventsSynced}/媒体${summary.assetsSynced + summary.assetsDeduped}")
-                    } catch (t: Throwable) {
-                        DaemonStateHolder.update { cur ->
-                            cur.copy(
-                                running = true,
-                                tickCount = cur.tickCount + 1,
-                                lastTickAtMs = System.currentTimeMillis(),
-                                lastError = t.message ?: t.javaClass.simpleName,
-                            )
-                        }
+                var first = intent?.action != ACTION_TICK
+                while (isActive && !stopped.get()) {
+                    val curSettings = SettingsStore(this@KeeperDaemonService).load()
+                    val curIntervalMs = (curSettings.screenshotIntervalSec.coerceIn(15, 3600)) * 1000L
+                    if (first) {
+                        first = false
+                        runTickGuarded(minGapMs = 0L)
+                    } else {
+                        runTickGuarded(minGapMs = (curIntervalMs * 3L) / 4L)
                     }
-                    delay(intervalMs)
+                    delay(curIntervalMs)
                 }
             }
         }
         return START_STICKY
     }
 
+    private suspend fun runTickGuarded(minGapMs: Long) {
+        if (stopped.get()) return
+        tickMutex.withLock {
+            if (stopped.get()) return
+            val settings = SettingsStore(this@KeeperDaemonService).load()
+            val intervalMs = (settings.screenshotIntervalSec.coerceIn(15, 3600)) * 1000L
+            val nowElapsed = SystemClock.elapsedRealtime()
+            if (lastTickElapsedMs >= 0L && (nowElapsed - lastTickElapsedMs) < minGapMs) {
+                return
+            }
+            lastTickElapsedMs = nowElapsed
+
+            val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
+            val wl = pm?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "MekKeeper:DaemonTick")
+            wl?.setReferenceCounted(false)
+            runCatching { wl?.acquire(35_000L) }
+            try {
+                val summary = SyncWorker.runOnce(
+                    this@KeeperDaemonService,
+                    captureTimedScreenshot = settings.timedScreenshotEnabled,
+                )
+                val cap = summary.timedCapture
+                val capTxt = cap?.detail ?: if (settings.timedScreenshotEnabled) "未触发" else "已关闭定时截屏"
+                val errTxt = summary.errors.joinToString("; ")
+                DaemonStateHolder.update { cur ->
+                    cur.copy(
+                        running = true,
+                        tickCount = cur.tickCount + 1,
+                        lastTickAtMs = System.currentTimeMillis(),
+                        capturedCount = cur.capturedCount + if (cap?.status == CaptureStatus.CAPTURED) 1 else 0,
+                        lastCaptureDetail = capTxt,
+                        lastError = errTxt,
+                    )
+                }
+                val hhmmss = SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date())
+                updateNotification("$hhmmss · $capTxt · 上传统计:事件${summary.eventsSynced}/媒体${summary.assetsSynced + summary.assetsDeduped}")
+            } catch (t: Throwable) {
+                DaemonStateHolder.update { cur ->
+                    cur.copy(
+                        running = true,
+                        tickCount = cur.tickCount + 1,
+                        lastTickAtMs = System.currentTimeMillis(),
+                        lastError = t.message ?: t.javaClass.simpleName,
+                    )
+                }
+            } finally {
+                runCatching { if (wl?.isHeld == true) wl.release() }
+                if (!stopped.get()) {
+                    scheduleNextAlarm(intervalMs)
+                }
+            }
+        }
+    }
+
+    private fun tickPendingIntent(): PendingIntent {
+        val intent = Intent(this, KeeperDaemonService::class.java).apply {
+            action = ACTION_TICK
+        }
+        val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            PendingIntent.getForegroundService(this, TICK_REQ_CODE, intent, flags)
+        } else {
+            PendingIntent.getService(this, TICK_REQ_CODE, intent, flags)
+        }
+    }
+
+    private fun scheduleNextAlarm(intervalMs: Long) {
+        val am = getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
+        val triggerAt = SystemClock.elapsedRealtime() + intervalMs
+        val pi = tickPendingIntent()
+        runCatching {
+            val canExact = Build.VERSION.SDK_INT < Build.VERSION_CODES.S || am.canScheduleExactAlarms()
+            if (canExact) {
+                am.setExactAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAt, pi)
+            } else {
+                am.setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAt, pi)
+            }
+        }.onFailure {
+            runCatching { am.setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAt, pi) }
+        }
+    }
+
+    private fun cancelNextAlarm() {
+        val am = getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
+        runCatching { am.cancel(tickPendingIntent()) }
+    }
+
     private fun stopLoopAndSelf() {
+        stopped.set(true)
+        cancelNextAlarm()
         loopJob?.cancel()
         loopJob = null
         DaemonStateHolder.update { it.copy(running = false) }
@@ -123,6 +209,8 @@ class KeeperDaemonService : Service() {
     }
 
     override fun onDestroy() {
+        stopped.set(true)
+        cancelNextAlarm()
         loopJob?.cancel()
         scope.cancel()
         DaemonStateHolder.update { it.copy(running = false) }
@@ -167,7 +255,9 @@ class KeeperDaemonService : Service() {
     companion object {
         private const val CHANNEL_ID = "keeper_daemon_channel"
         private const val NOTIF_ID = 1001
+        private const val TICK_REQ_CODE = 1002
         private const val ACTION_STOP = "com.mekcraft.everydaykeeper.ACTION_STOP_DAEMON"
+        private const val ACTION_TICK = "com.mekcraft.everydaykeeper.ACTION_TICK_DAEMON"
 
         fun start(context: Context) {
             val intent = Intent(context, KeeperDaemonService::class.java)

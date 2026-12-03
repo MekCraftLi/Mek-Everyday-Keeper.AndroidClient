@@ -148,38 +148,48 @@ class SyncEngine(
                 .onFailure { errs.add("entities: ${it.message}") }
         }
 
-        // 4. Media assets (Wi-Fi gated when configured + CAS HEAD instant dedup)
+        // 4. Media assets (Wi-Fi gated when configured + CAS HEAD instant dedup; drain full queue)
         if (!settings.wifiOnlyMedia || isWifiConnected()) {
-            val pendingAssets = dao.getUnsyncedAssets(10)
-            for (asset in pendingAssets) {
-                val existsRes = api.headAssetExists(settings.baseUrl, settings.authToken, asset.sha256)
-                if (existsRes.isFailure) {
-                    errs.add("head asset ${asset.id}: ${existsRes.exceptionOrNull()?.message}")
-                    continue
+            while (true) {
+                val pendingAssets = dao.getUnsyncedAssets(20)
+                if (pendingAssets.isEmpty()) break
+                var progressedInBatch = 0
+                var failedInBatch = false
+                for (asset in pendingAssets) {
+                    val existsRes = api.headAssetExists(settings.baseUrl, settings.authToken, asset.sha256)
+                    if (existsRes.isFailure) {
+                        errs.add("head asset ${asset.id}: ${existsRes.exceptionOrNull()?.message}")
+                        failedInBatch = true
+                        break
+                    }
+                    val exists = existsRes.getOrDefault(false)
+                    val putRes = api.putAssetStream(
+                        baseUrl = settings.baseUrl,
+                        token = settings.authToken,
+                        assetId = asset.id,
+                        deviceId = settings.deviceId,
+                        kind = asset.kind,
+                        mimeType = asset.mimeType,
+                        sha256 = asset.sha256,
+                        capturedAtMs = asset.capturedAt,
+                        instantDedup = exists,
+                        openStream = if (exists) null else ({ openAssetStream(asset.contentUri) }),
+                        sizeBytes = asset.sizeBytes,
+                        width = asset.width,
+                        height = asset.height,
+                    )
+                    putRes.onSuccess {
+                        dao.markAssetSynced(asset.id)
+                        onAssetSynced(asset)
+                        progressedInBatch++
+                        if (exists) asDeduped++ else asSynced++
+                    }.onFailure {
+                        errs.add("put asset ${asset.id}: ${it.message}")
+                        failedInBatch = true
+                    }
+                    if (failedInBatch) break
                 }
-                val exists = existsRes.getOrDefault(false)
-                val putRes = api.putAssetStream(
-                    baseUrl = settings.baseUrl,
-                    token = settings.authToken,
-                    assetId = asset.id,
-                    deviceId = settings.deviceId,
-                    kind = asset.kind,
-                    mimeType = asset.mimeType,
-                    sha256 = asset.sha256,
-                    capturedAtMs = asset.capturedAt,
-                    instantDedup = exists,
-                    openStream = if (exists) null else ({ openAssetStream(asset.contentUri) }),
-                    sizeBytes = asset.sizeBytes,
-                    width = asset.width,
-                    height = asset.height,
-                )
-                putRes.onSuccess {
-                    dao.markAssetSynced(asset.id)
-                    onAssetSynced(asset)
-                    if (exists) asDeduped++ else asSynced++
-                }.onFailure {
-                    errs.add("put asset ${asset.id}: ${it.message}")
-                }
+                if (failedInBatch || progressedInBatch == 0) break
             }
         }
 

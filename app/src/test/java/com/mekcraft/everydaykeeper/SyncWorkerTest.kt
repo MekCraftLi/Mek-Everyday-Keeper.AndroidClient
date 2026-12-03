@@ -134,8 +134,8 @@ class SyncWorkerTest {
                 )
             )
 
-            // 1. Simulate outage (503 responses) -> queue must remain intact
-            repeat(5) { server.enqueue(MockResponse().setResponseCode(503)) }
+            // 1. Simulate outage (503 responses) -> queue must remain intact (breaks on first asset failure)
+            repeat(4) { server.enqueue(MockResponse().setResponseCode(503)) }
             val settings = AgentSettings(
                 baseUrl = server.url("/").toString().trimEnd('/'),
                 authToken = "tok",
