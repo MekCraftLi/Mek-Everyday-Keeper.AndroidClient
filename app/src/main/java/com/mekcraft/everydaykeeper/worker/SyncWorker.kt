@@ -144,10 +144,11 @@ class SyncEngine(
             val pendingAssets = dao.getUnsyncedAssets(10)
             for (asset in pendingAssets) {
                 val existsRes = api.headAssetExists(settings.baseUrl, settings.authToken, asset.sha256)
-                val exists = existsRes.getOrElse {
-                    errs.add("head asset ${asset.id}: ${it.message}")
+                if (existsRes.isFailure) {
+                    errs.add("head asset ${asset.id}: ${existsRes.exceptionOrNull()?.message}")
                     continue
                 }
+                val exists = existsRes.getOrDefault(false)
                 val putRes = api.putAssetStream(
                     baseUrl = settings.baseUrl,
                     token = settings.authToken,
