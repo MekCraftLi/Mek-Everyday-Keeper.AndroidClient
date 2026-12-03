@@ -59,6 +59,7 @@ import com.mekcraft.everydaykeeper.ui.screens.SettingsScreen
 import com.mekcraft.everydaykeeper.ui.screens.TodayAppStat
 import com.mekcraft.everydaykeeper.ui.screens.TodayCategoryStat
 import com.mekcraft.everydaykeeper.ui.screens.TodayScreen
+import com.mekcraft.everydaykeeper.ui.screens.TodayTimelineBlock
 import com.mekcraft.everydaykeeper.ui.screens.TodayUiModel
 import com.mekcraft.everydaykeeper.ui.theme.KeeperColors
 import com.mekcraft.everydaykeeper.ui.theme.KeeperTheme
@@ -485,7 +486,41 @@ private suspend fun loadLocalTodayInsights(context: Context, db: KeeperDatabase)
         val batStatus = batIntent?.getIntExtra(BatteryManager.EXTRA_STATUS, -1) ?: -1
         val charging = batStatus == BatteryManager.BATTERY_STATUS_CHARGING || batStatus == BatteryManager.BATTERY_STATUS_FULL
 
+        val timelineBlocks = mutableListOf<TodayTimelineBlock>()
+        for (ev in events.sortedBy { it.startAt }) {
+            val lbl = labelMap[ev.processName.lowercase()] ?: ev.appLabel ?: ev.processName
+            val cat = AppClassifier.classify(ev.processName, lbl)
+            val ico = iconMap[ev.processName.lowercase()]
+            val prev = timelineBlocks.lastOrNull()
+            if (prev != null &&
+                prev.packageName == ev.processName &&
+                prev.isIdle == ev.isIdle &&
+                ev.startAt - prev.endAt <= 60_000L
+            ) {
+                val mergedEnd = maxOf(prev.endAt, ev.endAt)
+                timelineBlocks[timelineBlocks.lastIndex] = prev.copy(
+                    endAt = mergedEnd,
+                    durationMs = prev.durationMs + ev.durationMs.coerceAtLeast(0L),
+                )
+            } else {
+                timelineBlocks.add(
+                    TodayTimelineBlock(
+                        startAt = ev.startAt,
+                        endAt = ev.endAt,
+                        durationMs = ev.durationMs.coerceAtLeast(0L),
+                        packageName = ev.processName,
+                        label = lbl,
+                        category = cat,
+                        isIdle = ev.isIdle,
+                        iconDataUrl = ico,
+                    )
+                )
+            }
+        }
+
         TodayUiModel(
+            dayStartMs = dayStart,
+            nowMs = nowMs,
             totalActiveMs = totalMs,
             pickupsCount = pickups,
             appCount = appList.size,
@@ -494,6 +529,7 @@ private suspend fun loadLocalTodayInsights(context: Context, db: KeeperDatabase)
             hourlyMs = hourly,
             categories = categories,
             topApps = appList,
+            timelineBlocks = timelineBlocks,
         )
     }
 
