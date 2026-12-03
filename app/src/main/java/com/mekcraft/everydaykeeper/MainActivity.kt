@@ -33,7 +33,9 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -47,13 +49,17 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import com.mekcraft.everydaykeeper.collector.ShizukuScreenshotBridge
 import com.mekcraft.everydaykeeper.core.model.NetworkDiagnosticResult
 import com.mekcraft.everydaykeeper.core.ulid.Ulid
 import com.mekcraft.everydaykeeper.data.local.AgentSettings
 import com.mekcraft.everydaykeeper.data.local.SettingsStore
 import com.mekcraft.everydaykeeper.data.remote.KeeperApiClient
+import com.mekcraft.everydaykeeper.worker.DaemonStateHolder
+import com.mekcraft.everydaykeeper.worker.KeeperDaemonService
 import com.mekcraft.everydaykeeper.worker.SyncWorker
 import kotlinx.coroutines.launch
+import rikka.shizuku.Shizuku
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -85,12 +91,17 @@ private fun KeeperHomeScreen() {
     var deviceId by remember { mutableStateOf(initial.deviceId) }
     var deviceName by remember { mutableStateOf(initial.deviceName) }
     var wifiOnlyMedia by remember { mutableStateOf(initial.wifiOnlyMedia) }
+    var timedScreenshotEnabled by remember { mutableStateOf(initial.timedScreenshotEnabled) }
+    var daemonEnabled by remember { mutableStateOf(initial.daemonEnabled) }
 
     var statusText by remember { mutableStateOf("尚未检测连接") }
     var syncSummaryText by remember { mutableStateOf("等待手动或定时同步") }
     var usageGranted by remember { mutableStateOf(hasUsageStatsPermission(context)) }
     var mediaGranted by remember { mutableStateOf(hasMediaPermission(context)) }
     var batteryIgnored by remember { mutableStateOf(isIgnoringBatteryOpt(context)) }
+    var shizukuRunning by remember { mutableStateOf(ShizukuScreenshotBridge.isShizukuAvailable()) }
+    var shizukuGranted by remember { mutableStateOf(ShizukuScreenshotBridge.hasShizukuPermission()) }
+    val daemonStatus by DaemonStateHolder.state.collectAsState()
     var localQueueStats by remember { mutableStateOf("加载中…") }
     var netDiag by remember { mutableStateOf<NetworkDiagnosticResult?>(null) }
     var netDiagStatus by remember { mutableStateOf("尚未进行网络诊断") }
@@ -99,6 +110,21 @@ private fun KeeperHomeScreen() {
     val mediaPermLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted -> mediaGranted = granted }
+
+    val notifPermLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { _ ->
+        if (daemonEnabled) KeeperDaemonService.start(context)
+    }
+
+    DisposableEffect(Unit) {
+        val listener = Shizuku.OnRequestPermissionResultListener { _, grantResult ->
+            shizukuRunning = ShizukuScreenshotBridge.isShizukuAvailable()
+            shizukuGranted = grantResult == PackageManager.PERMISSION_GRANTED
+        }
+        Shizuku.addRequestPermissionResultListener(listener)
+        onDispose { Shizuku.removeRequestPermissionResultListener(listener) }
+    }
 
     suspend fun runNetDiag(measureBandwidth: Boolean) {
         if (probingNet) return
@@ -131,10 +157,32 @@ private fun KeeperHomeScreen() {
         usageGranted = hasUsageStatsPermission(context)
         mediaGranted = hasMediaPermission(context)
         batteryIgnored = isIgnoringBatteryOpt(context)
+        shizukuRunning = ShizukuScreenshotBridge.isShizukuAvailable()
+        shizukuGranted = ShizukuScreenshotBridge.hasShizukuPermission()
     }
+
+    fun currentSettings() = AgentSettings(
+        baseUrl = baseUrl,
+        authToken = authToken,
+        deviceId = deviceId,
+        deviceName = deviceName,
+        wifiOnlyMedia = wifiOnlyMedia,
+        timedScreenshotEnabled = timedScreenshotEnabled,
+        screenshotIntervalSec = 60,
+        daemonEnabled = daemonEnabled,
+    )
 
     LaunchedEffect(Unit) {
         refreshLocalCounts()
+        if (daemonEnabled && !daemonStatus.running) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+            ) {
+                notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            } else {
+                KeeperDaemonService.start(context)
+            }
+        }
         if (baseUrl.isNotBlank() && authToken.isNotBlank()) {
             runNetDiag(measureBandwidth = false)
         }
@@ -199,11 +247,23 @@ private fun KeeperHomeScreen() {
                     Text("仅在 Wi-Fi 下备份截屏/照片")
                     Switch(checked = wifiOnlyMedia, onCheckedChange = { wifiOnlyMedia = it })
                 }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("每分钟定时静默截屏采样 (Shizuku)")
+                    Switch(
+                        checked = timedScreenshotEnabled,
+                        onCheckedChange = {
+                            timedScreenshotEnabled = it
+                            settingsStore.save(currentSettings())
+                        },
+                    )
+                }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(onClick = {
-                        settingsStore.save(
-                            AgentSettings(baseUrl, authToken, deviceId, deviceName, wifiOnlyMedia)
-                        )
+                        settingsStore.save(currentSettings())
                         statusText = "配置已保存，正在测试 /api/v1/status ..."
                         scope.launch {
                             val res = apiClient.getStatus(baseUrl, authToken)
@@ -226,14 +286,13 @@ private fun KeeperHomeScreen() {
                 }
                 Button(
                     onClick = {
-                        settingsStore.save(
-                            AgentSettings(baseUrl, authToken, deviceId, deviceName, wifiOnlyMedia)
-                        )
+                        settingsStore.save(currentSettings())
                         syncSummaryText = "正在采集 UsageStats / 图标 / 指标 / 截屏并上传…"
                         scope.launch {
-                            val r = SyncWorker.runOnce(context)
+                            val r = SyncWorker.runOnce(context, captureTimedScreenshot = timedScreenshotEnabled)
                             syncSummaryText = buildString {
                                 append("采集: 事件=${r.eventsCollected} 图标=${r.iconsCollected} 指标=${r.metricsCollected} 截屏=${r.screenshotsScanned}\n")
+                                r.timedCapture?.let { append("定时截屏: ${it.detail}\n") }
                                 append("同步: 事件=${r.eventsSynced} 实体=${r.entitiesSynced} 指标=${r.metricsSynced} 媒体=${r.assetsSynced}(秒传${r.assetsDeduped})")
                                 if (r.errors.isNotEmpty()) append("\n错误: ${r.errors.joinToString("; ")}")
                             }
@@ -242,7 +301,7 @@ private fun KeeperHomeScreen() {
                     },
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Text("立即采集并全量同步")
+                    Text("立即采集（含一次截屏）并全量同步")
                 }
                 Text(statusText, style = MaterialTheme.typography.bodyMedium)
                 Text(syncSummaryText, style = MaterialTheme.typography.bodySmall)
@@ -308,9 +367,7 @@ private fun KeeperHomeScreen() {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(
                         onClick = {
-                            settingsStore.save(
-                                AgentSettings(baseUrl, authToken, deviceId, deviceName, wifiOnlyMedia)
-                            )
+                            settingsStore.save(currentSettings())
                             scope.launch { runNetDiag(measureBandwidth = true) }
                         },
                         enabled = !probingNet,
@@ -332,7 +389,66 @@ private fun KeeperHomeScreen() {
                 modifier = Modifier.padding(14.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
+                Text("后台 1 分钟定时采样服务 (Foreground Daemon)", style = MaterialTheme.typography.titleMedium)
+                Text(
+                    text = if (daemonStatus.running) "🟢 常驻采集服务运行中（每 60s 采样与同步）" else "⚪ 常驻采集服务未运行",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = if (daemonStatus.running) Color(0xFF4ADE80) else MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                val lastTickTxt = if (daemonStatus.lastTickAtMs > 0) {
+                    SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date(daemonStatus.lastTickAtMs))
+                } else {
+                    "-"
+                }
+                Text(
+                    text = "累计轮次：${daemonStatus.tickCount} · 成功定时截屏：${daemonStatus.capturedCount} 张 · 上次采样：$lastTickTxt\n最近截屏状态：${daemonStatus.lastCaptureDetail}",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                if (daemonStatus.lastError.isNotBlank()) {
+                    Text("最近错误：${daemonStatus.lastError}", style = MaterialTheme.typography.bodySmall, color = Color(0xFFF87171))
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(onClick = {
+                        daemonEnabled = true
+                        settingsStore.save(currentSettings())
+                        KeeperDaemonService.start(context)
+                    }) {
+                        Text(if (daemonStatus.running) "重启 1 分钟服务" else "启动 1 分钟采样服务")
+                    }
+                    if (daemonStatus.running) {
+                        OutlinedButton(onClick = {
+                            daemonEnabled = false
+                            settingsStore.save(currentSettings())
+                            KeeperDaemonService.stop(context)
+                        }) {
+                            Text("停止服务")
+                        }
+                    }
+                }
+            }
+        }
+
+        Card(modifier = Modifier.fillMaxWidth()) {
+            Column(
+                modifier = Modifier.padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
                 Text("系统采集权限与防杀自检", style = MaterialTheme.typography.titleMedium)
+                Text(
+                    text = when {
+                        !shizukuRunning -> "❌ Shizuku 服务：未启动（请先在 Shizuku App 内启动服务）"
+                        shizukuGranted -> "✅ Shizuku 静默截屏权限：已授权"
+                        else -> "⚠️ Shizuku 服务运行中，等待授予本应用权限"
+                    },
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                if (shizukuRunning && !shizukuGranted) {
+                    Button(onClick = {
+                        runCatching { Shizuku.requestPermission(1001) }
+                    }) {
+                        Text("授权 Shizuku 静默截屏权限")
+                    }
+                }
                 Text(
                     text = if (usageGranted) "✅ 使用情况访问权限 (UsageStats)：已授权" else "❌ 使用情况访问权限：未授权",
                     style = MaterialTheme.typography.bodyMedium,

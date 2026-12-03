@@ -13,8 +13,11 @@ import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import com.mekcraft.everydaykeeper.KeeperApp
 import com.mekcraft.everydaykeeper.collector.AppIconCollector
+import com.mekcraft.everydaykeeper.collector.CaptureStatus
 import com.mekcraft.everydaykeeper.collector.DeviceMetricsCollector
 import com.mekcraft.everydaykeeper.collector.MediaSyncCollector
+import com.mekcraft.everydaykeeper.collector.TimedCaptureResult
+import com.mekcraft.everydaykeeper.collector.TimedScreenshotCollector
 import com.mekcraft.everydaykeeper.collector.UsageCollector
 import com.mekcraft.everydaykeeper.core.model.DevicePayload
 import com.mekcraft.everydaykeeper.core.model.EntityPayload
@@ -25,10 +28,14 @@ import com.mekcraft.everydaykeeper.core.model.MetricSamplePayload
 import com.mekcraft.everydaykeeper.core.model.WindowEventPayload
 import com.mekcraft.everydaykeeper.data.local.AgentSettings
 import com.mekcraft.everydaykeeper.data.local.KeeperDao
+import com.mekcraft.everydaykeeper.data.local.LocalAssetEntity
 import com.mekcraft.everydaykeeper.data.local.SettingsStore
 import com.mekcraft.everydaykeeper.data.remote.KeeperApiClient
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
+import java.io.File
 import java.io.InputStream
 import java.util.concurrent.TimeUnit
 
@@ -37,6 +44,7 @@ data class SyncSummary(
     val iconsCollected: Int = 0,
     val metricsCollected: Int = 0,
     val screenshotsScanned: Int = 0,
+    val timedCapture: TimedCaptureResult? = null,
     val eventsSynced: Int = 0,
     val metricsSynced: Int = 0,
     val entitiesSynced: Int = 0,
@@ -50,6 +58,7 @@ class SyncEngine(
     private val api: KeeperApiClient,
     private val openAssetStream: (String) -> InputStream?,
     private val isWifiConnected: () -> Boolean,
+    private val onAssetSynced: (LocalAssetEntity) -> Unit = {},
 ) {
     private val json = Json { ignoreUnknownKeys = true }
 
@@ -166,6 +175,7 @@ class SyncEngine(
                 )
                 putRes.onSuccess {
                     dao.markAssetSynced(asset.id)
+                    onAssetSynced(asset)
                     if (exists) asDeduped++ else asSynced++
                 }.onFailure {
                     errs.add("put asset ${asset.id}: ${it.message}")
@@ -196,6 +206,7 @@ class SyncWorker(
 
     companion object {
         private const val WORK_NAME = "keeper_periodic_sync"
+        private val runMutex = Mutex()
 
         fun schedulePeriodic(context: Context) {
             val constraints = Constraints.Builder()
@@ -211,7 +222,10 @@ class SyncWorker(
             )
         }
 
-        suspend fun runOnce(context: Context): SyncSummary {
+        suspend fun runOnce(
+            context: Context,
+            captureTimedScreenshot: Boolean = false,
+        ): SyncSummary = runMutex.withLock {
             val app = context.applicationContext as KeeperApp
             val dao = app.database.dao()
             val settings = SettingsStore(context).load()
@@ -226,24 +240,50 @@ class SyncWorker(
             val mets = DeviceMetricsCollector(context, dao).collect(settings.deviceId, nowMs)
             val shots = MediaSyncCollector(context, dao).scanScreenshots(nowMs)
 
+            val timedCap = if (captureTimedScreenshot && settings.timedScreenshotEnabled) {
+                TimedScreenshotCollector(context, dao).captureIfEligible(nowMs)
+            } else {
+                null
+            }
+
+            val internalShotsDir = File(context.filesDir, TimedScreenshotCollector.SHOT_DIR_NAME).canonicalPath
             val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
             val engine = SyncEngine(
                 dao = dao,
                 api = KeeperApiClient(),
                 openAssetStream = { raw ->
-                    runCatching { context.contentResolver.openInputStream(Uri.parse(raw)) }.getOrNull()
+                    runCatching {
+                        val u = Uri.parse(raw)
+                        if (u.scheme == "file" && u.path != null) {
+                            File(u.path!!).inputStream()
+                        } else {
+                            context.contentResolver.openInputStream(u)
+                        }
+                    }.getOrNull()
                 },
                 isWifiConnected = {
                     val caps = cm.getNetworkCapabilities(cm.activeNetwork)
                     caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
                 },
+                onAssetSynced = { syncedAsset ->
+                    runCatching {
+                        val u = Uri.parse(syncedAsset.contentUri)
+                        if (u.scheme == "file" && u.path != null) {
+                            val f = File(u.path!!)
+                            if (f.canonicalPath.startsWith(internalShotsDir)) {
+                                f.delete()
+                            }
+                        }
+                    }
+                },
             )
             val flushed = engine.flushOutbox(settings, nowMs)
-            return flushed.copy(
+            flushed.copy(
                 eventsCollected = evs.size,
                 iconsCollected = iconCnt,
                 metricsCollected = mets.size,
-                screenshotsScanned = shots,
+                screenshotsScanned = shots + if (timedCap?.status == CaptureStatus.CAPTURED) 1 else 0,
+                timedCapture = timedCap,
             )
         }
     }

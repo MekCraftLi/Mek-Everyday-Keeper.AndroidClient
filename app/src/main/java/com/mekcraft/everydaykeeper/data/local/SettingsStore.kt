@@ -9,6 +9,9 @@ data class AgentSettings(
     val deviceId: String,
     val deviceName: String,
     val wifiOnlyMedia: Boolean,
+    val timedScreenshotEnabled: Boolean = true,
+    val screenshotIntervalSec: Int = 60,
+    val daemonEnabled: Boolean = true,
 )
 
 class SettingsStore(context: Context) {
@@ -23,6 +26,9 @@ class SettingsStore(context: Context) {
             deviceId = prefs.getString("device_id", defaultId) ?: defaultId,
             deviceName = prefs.getString("device_name", defaultModel) ?: defaultModel,
             wifiOnlyMedia = prefs.getBoolean("wifi_only_media", true),
+            timedScreenshotEnabled = prefs.getBoolean("timed_screenshot_enabled", true),
+            screenshotIntervalSec = prefs.getInt("screenshot_interval_sec", 60).coerceIn(15, 3600),
+            daemonEnabled = prefs.getBoolean("daemon_enabled", true),
         )
     }
 
@@ -33,6 +39,9 @@ class SettingsStore(context: Context) {
             .putString("device_id", s.deviceId.trim())
             .putString("device_name", s.deviceName.trim())
             .putBoolean("wifi_only_media", s.wifiOnlyMedia)
+            .putBoolean("timed_screenshot_enabled", s.timedScreenshotEnabled)
+            .putInt("screenshot_interval_sec", s.screenshotIntervalSec.coerceIn(15, 3600))
+            .putBoolean("daemon_enabled", s.daemonEnabled)
             .apply()
     }
 }
