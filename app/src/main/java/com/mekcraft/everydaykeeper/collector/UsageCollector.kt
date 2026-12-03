@@ -8,6 +8,7 @@ import com.mekcraft.everydaykeeper.core.privacy.PrivacyFilter
 import com.mekcraft.everydaykeeper.core.ulid.Ulid
 import com.mekcraft.everydaykeeper.data.local.KeeperDao
 import com.mekcraft.everydaykeeper.data.local.LocalEventEntity
+import com.mekcraft.everydaykeeper.data.local.LocalMetricEntity
 import com.mekcraft.everydaykeeper.data.local.SyncCursorEntity
 
 data class RawUsageItem(
@@ -163,6 +164,20 @@ class UsageCollector(
                 isIdle = seg.isIdle,
                 autoTagsJson = "[\"mobile\"]",
                 synced = false,
+            )
+        }
+
+        val pickups = raw.count { it.eventType == UsageStateMachine.SCREEN_INTERACTIVE }
+        if (pickups > 0) {
+            dao.insertMetrics(
+                listOf(
+                    LocalMetricEntity(
+                        deviceId = deviceId,
+                        metric = "usage.pickups",
+                        ts = nowMs,
+                        value = pickups.toDouble(),
+                    )
+                )
             )
         }
 

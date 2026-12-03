@@ -125,6 +125,15 @@ interface KeeperDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun putCursor(cursor: SyncCursorEntity)
+
+    @Query("SELECT * FROM local_events WHERE startAt >= :fromMs AND startAt <= :toMs ORDER BY startAt ASC")
+    suspend fun getEventsBetween(fromMs: Long, toMs: Long): List<LocalEventEntity>
+
+    @Query("SELECT * FROM local_metrics WHERE metric = :metric AND ts >= :fromMs AND ts <= :toMs ORDER BY ts ASC")
+    suspend fun getMetricsBetween(metric: String, fromMs: Long, toMs: Long): List<LocalMetricEntity>
+
+    @Query("SELECT * FROM local_entities WHERE kind = :kind")
+    suspend fun getEntitiesByKind(kind: String): List<LocalSnapshotEntity>
 }
 
 @Database(
