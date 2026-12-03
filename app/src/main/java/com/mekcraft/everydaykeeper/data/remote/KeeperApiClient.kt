@@ -3,7 +3,10 @@ package com.mekcraft.everydaykeeper.data.remote
 import com.mekcraft.everydaykeeper.core.model.IngestEntitiesRequest
 import com.mekcraft.everydaykeeper.core.model.IngestEventsRequest
 import com.mekcraft.everydaykeeper.core.model.IngestMetricsRequest
+import com.mekcraft.everydaykeeper.core.model.NetProbeResponse
+import com.mekcraft.everydaykeeper.core.model.NetworkDiagnosticResult
 import com.mekcraft.everydaykeeper.core.model.ServerStatusResponse
+import com.mekcraft.everydaykeeper.core.model.TailscalePeerInfo
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
@@ -48,6 +51,93 @@ class KeeperApiClient(
                 }
             }
         }
+
+    suspend fun probeNetwork(
+        baseUrl: String,
+        token: String,
+        sampleBytes: Int = 262_144,
+        measureBandwidth: Boolean = true,
+    ): Result<NetworkDiagnosticResult> = withContext(Dispatchers.IO) {
+        runCatching {
+            val base = baseUrl.trimEnd('/')
+            val pingCount = 3
+            val rtts = mutableListOf<Double>()
+            var latestInfo: NetProbeResponse? = null
+
+            repeat(pingCount) {
+                val req = Request.Builder()
+                    .url("$base/api/v1/net/probe?mode=info")
+                    .header("Authorization", "Bearer $token")
+                    .get()
+                    .build()
+                val t0 = System.nanoTime()
+                http.newCall(req).execute().use { resp ->
+                    val body = resp.body?.string().orEmpty()
+                    if (!resp.isSuccessful) {
+                        error("HTTP ${resp.code}: $body")
+                    }
+                    latestInfo = json.decodeFromString<NetProbeResponse>(body)
+                }
+                val dtMs = (System.nanoTime() - t0) / 1_000_000.0
+                rtts.add(dtMs)
+            }
+
+            var dlBps: Double? = null
+            var ulBps: Double? = null
+            if (measureBandwidth && sampleBytes > 0) {
+                val dlReq = Request.Builder()
+                    .url("$base/api/v1/net/probe?mode=download&bytes=$sampleBytes")
+                    .header("Authorization", "Bearer $token")
+                    .get()
+                    .build()
+                val dlStart = System.nanoTime()
+                var dlTotal = 0L
+                http.newCall(dlReq).execute().use { resp ->
+                    if (!resp.isSuccessful) {
+                        error("下载测速 HTTP ${resp.code}")
+                    }
+                    val stream = resp.body?.byteStream() ?: error("下载测速响应体为空")
+                    val buf = ByteArray(16384)
+                    while (true) {
+                        val n = stream.read(buf)
+                        if (n <= 0) break
+                        dlTotal += n
+                    }
+                }
+                val dlNs = (System.nanoTime() - dlStart).coerceAtLeast(1_000_000L)
+                dlBps = dlTotal * 1_000_000_000.0 / dlNs
+
+                val uploadPayload = ByteArray(sampleBytes) { i -> (i * 31 + 7).toByte() }
+                val ulReq = Request.Builder()
+                    .url("$base/api/v1/net/probe")
+                    .header("Authorization", "Bearer $token")
+                    .post(uploadPayload.toRequestBody("application/octet-stream".toMediaType()))
+                    .build()
+                val ulStart = System.nanoTime()
+                http.newCall(ulReq).execute().use { resp ->
+                    val body = resp.body?.string().orEmpty()
+                    if (!resp.isSuccessful) {
+                        error("上传测速 HTTP ${resp.code}: $body")
+                    }
+                    latestInfo = json.decodeFromString<NetProbeResponse>(body)
+                }
+                val ulNs = (System.nanoTime() - ulStart).coerceAtLeast(1_000_000L)
+                ulBps = sampleBytes * 1_000_000_000.0 / ulNs
+            }
+
+            val info = latestInfo
+            NetworkDiagnosticResult(
+                minRttMs = rtts.minOrNull() ?: 0.0,
+                avgRttMs = if (rtts.isNotEmpty()) rtts.average() else 0.0,
+                firstRttMs = rtts.firstOrNull() ?: 0.0,
+                downloadBps = dlBps,
+                uploadBps = ulBps,
+                clientIp = info?.clientIp.orEmpty(),
+                tailscale = info?.tailscale ?: TailscalePeerInfo(),
+                measuredAtMs = System.currentTimeMillis(),
+            )
+        }
+    }
 
     suspend fun postEvents(baseUrl: String, token: String, payload: IngestEventsRequest): Result<Unit> =
         postGzipJson("${baseUrl.trimEnd('/')}/api/v1/ingest/events", token, json.encodeToString(payload))

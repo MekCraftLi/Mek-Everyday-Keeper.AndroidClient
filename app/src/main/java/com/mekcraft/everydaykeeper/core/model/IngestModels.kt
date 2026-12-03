@@ -79,3 +79,39 @@ data class ServerStatusResponse(
     @SerialName("server_time_ms") val serverTimeMs: Long = 0,
     val counts: Map<String, Long> = emptyMap(),
 )
+
+@Serializable
+data class TailscalePeerInfo(
+    val detected: Boolean = false,
+    val mode: String = "unknown", // direct | relay | local | unknown
+    @SerialName("peer_name") val peerName: String = "",
+    val os: String = "",
+    @SerialName("cur_addr") val curAddr: String = "",
+    val relay: String = "",
+    val online: Boolean = false,
+    @SerialName("rx_bytes") val rxBytes: Long = 0,
+    @SerialName("tx_bytes") val txBytes: Long = 0,
+    @SerialName("client_ip") val clientIp: String = "",
+    val error: String = "",
+)
+
+@Serializable
+data class NetProbeResponse(
+    val status: String = "",
+    @SerialName("server_time_ms") val serverTimeMs: Long = 0,
+    @SerialName("client_ip") val clientIp: String = "",
+    @SerialName("received_bytes") val receivedBytes: Long = 0,
+    @SerialName("server_recv_ms") val serverRecvMs: Long = 0,
+    val tailscale: TailscalePeerInfo = TailscalePeerInfo(),
+)
+
+data class NetworkDiagnosticResult(
+    val minRttMs: Double,
+    val avgRttMs: Double,
+    val firstRttMs: Double,
+    val downloadBps: Double? = null,
+    val uploadBps: Double? = null,
+    val clientIp: String = "",
+    val tailscale: TailscalePeerInfo = TailscalePeerInfo(),
+    val measuredAtMs: Long = System.currentTimeMillis(),
+)

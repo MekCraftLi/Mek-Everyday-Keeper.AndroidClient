@@ -41,16 +41,22 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import com.mekcraft.everydaykeeper.core.model.NetworkDiagnosticResult
 import com.mekcraft.everydaykeeper.core.ulid.Ulid
 import com.mekcraft.everydaykeeper.data.local.AgentSettings
 import com.mekcraft.everydaykeeper.data.local.SettingsStore
 import com.mekcraft.everydaykeeper.data.remote.KeeperApiClient
 import com.mekcraft.everydaykeeper.worker.SyncWorker
 import kotlinx.coroutines.launch
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -86,10 +92,34 @@ private fun KeeperHomeScreen() {
     var mediaGranted by remember { mutableStateOf(hasMediaPermission(context)) }
     var batteryIgnored by remember { mutableStateOf(isIgnoringBatteryOpt(context)) }
     var localQueueStats by remember { mutableStateOf("加载中…") }
+    var netDiag by remember { mutableStateOf<NetworkDiagnosticResult?>(null) }
+    var netDiagStatus by remember { mutableStateOf("尚未进行网络诊断") }
+    var probingNet by remember { mutableStateOf(false) }
 
     val mediaPermLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted -> mediaGranted = granted }
+
+    suspend fun runNetDiag(measureBandwidth: Boolean) {
+        if (probingNet) return
+        probingNet = true
+        netDiagStatus = if (measureBandwidth) "正在测速与检测 Tailscale 链路…" else "正在检测延时与 Tailscale 链路…"
+        try {
+            val res = apiClient.probeNetwork(baseUrl, authToken, measureBandwidth = measureBandwidth)
+            res.fold(
+                onSuccess = { diag ->
+                    netDiag = diag
+                    val tStr = SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date(diag.measuredAtMs))
+                    netDiagStatus = "最近检测：$tStr · 客户端 IP ${diag.clientIp.ifBlank { "-" }}"
+                },
+                onFailure = { err ->
+                    netDiagStatus = "链路探测失败：${err.message}"
+                },
+            )
+        } finally {
+            probingNet = false
+        }
+    }
 
     suspend fun refreshLocalCounts() {
         val dao = app.database.dao()
@@ -105,6 +135,9 @@ private fun KeeperHomeScreen() {
 
     LaunchedEffect(Unit) {
         refreshLocalCounts()
+        if (baseUrl.isNotBlank() && authToken.isNotBlank()) {
+            runNetDiag(measureBandwidth = false)
+        }
     }
 
     Column(
@@ -182,6 +215,7 @@ private fun KeeperHomeScreen() {
                                     "连接失败：${err.message}"
                                 },
                             )
+                            runNetDiag(measureBandwidth = false)
                         }
                     }) {
                         Text("保存并测试连接")
@@ -213,6 +247,83 @@ private fun KeeperHomeScreen() {
                 Text(statusText, style = MaterialTheme.typography.bodyMedium)
                 Text(syncSummaryText, style = MaterialTheme.typography.bodySmall)
                 Text(localQueueStats, style = MaterialTheme.typography.bodySmall)
+            }
+        }
+
+        Card(modifier = Modifier.fillMaxWidth()) {
+            Column(
+                modifier = Modifier.padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text("网络连接质量与 Tailscale 链路", style = MaterialTheme.typography.titleMedium)
+                val diag = netDiag
+                val modeLabel = when (diag?.tailscale?.mode) {
+                    "direct" -> "🟢 Tailscale 直连 (Direct P2P)"
+                    "relay" -> "🟡 Tailscale 中转 (Relay · DERP ${diag.tailscale.relay.uppercase()})"
+                    "local" -> "🔵 本地回环连接"
+                    else -> if (diag != null) "⚪ 非 Tailscale / 未匹配节点" else "⏳ 点击下方按钮检测直连/中转"
+                }
+                val modeColor = when (diag?.tailscale?.mode) {
+                    "direct" -> Color(0xFF4ADE80)
+                    "relay" -> Color(0xFFFBBF24)
+                    "local" -> Color(0xFF38BDF8)
+                    else -> MaterialTheme.colorScheme.onSurfaceVariant
+                }
+                Text(
+                    text = modeLabel,
+                    style = MaterialTheme.typography.bodyLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    color = modeColor,
+                )
+                if (diag != null) {
+                    val ts = diag.tailscale
+                    if (ts.peerName.isNotBlank() || ts.curAddr.isNotBlank() || ts.relay.isNotBlank()) {
+                        val endpointDetail = buildString {
+                            if (ts.peerName.isNotBlank()) append("节点=${ts.peerName} ")
+                            if (ts.curAddr.isNotBlank()) append("直连端点=${ts.curAddr} ")
+                            if (ts.relay.isNotBlank()) append("HomeDERP=${ts.relay}")
+                        }.trim()
+                        if (endpointDetail.isNotEmpty()) {
+                            Text(endpointDetail, style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                    Text(
+                        text = String.format(
+                            Locale.US,
+                            "延时 RTT：最小 %.1f ms · 平均 %.1f ms（首包 %.1f ms）",
+                            diag.minRttMs,
+                            diag.avgRttMs,
+                            diag.firstRttMs,
+                        ),
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                    val dlTxt = diag.downloadBps?.let { formatSpeed(it) } ?: "未测速"
+                    val ulTxt = diag.uploadBps?.let { formatSpeed(it) } ?: "未测速"
+                    Text(
+                        text = "下行速度：$dlTxt\n上行速度：$ulTxt",
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                }
+                Text(netDiagStatus, style = MaterialTheme.typography.bodySmall)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = {
+                            settingsStore.save(
+                                AgentSettings(baseUrl, authToken, deviceId, deviceName, wifiOnlyMedia)
+                            )
+                            scope.launch { runNetDiag(measureBandwidth = true) }
+                        },
+                        enabled = !probingNet,
+                    ) {
+                        Text(if (probingNet) "测速中…" else "测速并检测直连/中转")
+                    }
+                    OutlinedButton(
+                        onClick = { scope.launch { runNetDiag(measureBandwidth = false) } },
+                        enabled = !probingNet,
+                    ) {
+                        Text("仅刷新延时")
+                    }
+                }
             }
         }
 
@@ -291,4 +402,13 @@ private fun hasMediaPermission(context: Context): Boolean {
 private fun isIgnoringBatteryOpt(context: Context): Boolean {
     val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return true
     return pm.isIgnoringBatteryOptimizations(context.packageName)
+}
+
+private fun formatSpeed(bps: Double): String {
+    val mbps = bps * 8.0 / 1_000_000.0
+    return if (bps >= 1024.0 * 1024.0) {
+        String.format(Locale.US, "%.2f MB/s (%.1f Mbps)", bps / (1024.0 * 1024.0), mbps)
+    } else {
+        String.format(Locale.US, "%.1f KB/s (%.2f Mbps)", bps / 1024.0, mbps)
+    }
 }
