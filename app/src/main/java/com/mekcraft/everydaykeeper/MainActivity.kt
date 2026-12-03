@@ -153,12 +153,26 @@ private fun KeeperMainScaffold() {
     }
 
     DisposableEffect(Unit) {
-        val listener = Shizuku.OnRequestPermissionResultListener { _, grantResult ->
+        val permListener = Shizuku.OnRequestPermissionResultListener { _, grantResult ->
             shizukuRunning = ShizukuScreenshotBridge.isShizukuAvailable()
             shizukuGranted = grantResult == PackageManager.PERMISSION_GRANTED
         }
-        Shizuku.addRequestPermissionResultListener(listener)
-        onDispose { Shizuku.removeRequestPermissionResultListener(listener) }
+        val binderReceivedListener = Shizuku.OnBinderReceivedListener {
+            shizukuRunning = true
+            shizukuGranted = ShizukuScreenshotBridge.hasShizukuPermission()
+        }
+        val binderDeadListener = Shizuku.OnBinderDeadListener {
+            shizukuRunning = false
+            shizukuGranted = false
+        }
+        Shizuku.addRequestPermissionResultListener(permListener)
+        Shizuku.addBinderReceivedListenerSticky(binderReceivedListener)
+        Shizuku.addBinderDeadListener(binderDeadListener)
+        onDispose {
+            Shizuku.removeRequestPermissionResultListener(permListener)
+            Shizuku.removeBinderReceivedListener(binderReceivedListener)
+            Shizuku.removeBinderDeadListener(binderDeadListener)
+        }
     }
 
     suspend fun refreshDashboardState() {

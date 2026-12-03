@@ -140,7 +140,9 @@ object ShizukuScreenshotBridge {
             }
         }
         return try {
-            Shizuku.bindUserService(userServiceArgs, conn)
+            withContext(Dispatchers.Main) {
+                Shizuku.bindUserService(userServiceArgs, conn)
+            }
             withTimeoutOrNull(8_000L) { deferred.await() }
         } catch (_: Throwable) {
             null
