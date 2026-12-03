@@ -1,0 +1,24 @@
+# Gradle & Android build artifacts
+.gradle/
+build/
+*/build/
+.cxx/
+*.apk
+*.aab
+*.ap_
+*.dex
+*.class
+
+# Local machine SDK paths & signing keys
+local.properties
+*.keystore
+*.jks
+secrets.properties
+config.local.*
+
+# IDE
+.idea/
+*.iml
+.vscode/
+.DS_Store
+Thumbs.db

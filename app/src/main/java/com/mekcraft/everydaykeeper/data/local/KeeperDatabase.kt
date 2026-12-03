@@ -1,0 +1,161 @@
+package com.mekcraft.everydaykeeper.data.local
+
+import android.content.Context
+import androidx.room.Dao
+import androidx.room.Database
+import androidx.room.Entity
+import androidx.room.Insert
+import androidx.room.OnConflictStrategy
+import androidx.room.PrimaryKey
+import androidx.room.Query
+import androidx.room.Room
+import androidx.room.RoomDatabase
+
+@Entity(tableName = "local_events")
+data class LocalEventEntity(
+    @PrimaryKey val id: String,
+    val deviceId: String,
+    val startAt: Long,
+    val endAt: Long,
+    val durationMs: Long,
+    val processName: String,
+    val appLabel: String?,
+    val isIdle: Boolean,
+    val autoTagsJson: String,
+    val synced: Boolean = false,
+)
+
+@Entity(tableName = "local_metrics")
+data class LocalMetricEntity(
+    @PrimaryKey(autoGenerate = true) val rowId: Long = 0,
+    val deviceId: String,
+    val metric: String,
+    val ts: Long,
+    val value: Double,
+    val synced: Boolean = false,
+)
+
+@Entity(tableName = "local_entities")
+data class LocalSnapshotEntity(
+    @PrimaryKey val id: String,
+    val kind: String,
+    val deviceId: String,
+    val externalKey: String,
+    val dataHash: String,
+    val dataJson: String,
+    val updatedAt: Long,
+    val synced: Boolean = false,
+)
+
+@Entity(tableName = "local_assets")
+data class LocalAssetEntity(
+    @PrimaryKey val id: String,
+    val contentUri: String,
+    val kind: String,
+    val sha256: String,
+    val mimeType: String,
+    val sizeBytes: Long,
+    val width: Int?,
+    val height: Int?,
+    val capturedAt: Long,
+    val synced: Boolean = false,
+)
+
+@Entity(tableName = "sync_cursors")
+data class SyncCursorEntity(
+    @PrimaryKey val key: String,
+    val value: Long,
+)
+
+@Dao
+interface KeeperDao {
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertEvents(events: List<LocalEventEntity>)
+
+    @Query("SELECT * FROM local_events WHERE synced = 0 ORDER BY startAt ASC LIMIT :limit")
+    suspend fun getUnsyncedEvents(limit: Int = 200): List<LocalEventEntity>
+
+    @Query("UPDATE local_events SET synced = 1 WHERE id IN (:ids)")
+    suspend fun markEventsSynced(ids: List<String>)
+
+    @Query("SELECT COUNT(*) FROM local_events WHERE synced = 0")
+    suspend fun countUnsyncedEvents(): Int
+
+    @Insert
+    suspend fun insertMetrics(metrics: List<LocalMetricEntity>)
+
+    @Query("SELECT * FROM local_metrics WHERE synced = 0 ORDER BY ts ASC LIMIT :limit")
+    suspend fun getUnsyncedMetrics(limit: Int = 500): List<LocalMetricEntity>
+
+    @Query("UPDATE local_metrics SET synced = 1 WHERE rowId IN (:rowIds)")
+    suspend fun markMetricsSynced(rowIds: List<Long>)
+
+    @Query("SELECT COUNT(*) FROM local_metrics WHERE synced = 0")
+    suspend fun countUnsyncedMetrics(): Int
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertEntities(entities: List<LocalSnapshotEntity>)
+
+    @Query("SELECT dataHash FROM local_entities WHERE kind = :kind AND externalKey = :key LIMIT 1")
+    suspend fun getEntityHash(kind: String, key: String): String?
+
+    @Query("SELECT * FROM local_entities WHERE synced = 0 LIMIT :limit")
+    suspend fun getUnsyncedEntities(limit: Int = 50): List<LocalSnapshotEntity>
+
+    @Query("UPDATE local_entities SET synced = 1 WHERE id IN (:ids)")
+    suspend fun markEntitiesSynced(ids: List<String>)
+
+    @Query("SELECT COUNT(*) FROM local_entities WHERE synced = 0")
+    suspend fun countUnsyncedEntities(): Int
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertAssets(assets: List<LocalAssetEntity>)
+
+    @Query("SELECT * FROM local_assets WHERE synced = 0 ORDER BY capturedAt ASC LIMIT :limit")
+    suspend fun getUnsyncedAssets(limit: Int = 20): List<LocalAssetEntity>
+
+    @Query("UPDATE local_assets SET synced = 1 WHERE id = :id")
+    suspend fun markAssetSynced(id: String)
+
+    @Query("SELECT COUNT(*) FROM local_assets WHERE synced = 0")
+    suspend fun countUnsyncedAssets(): Int
+
+    @Query("SELECT value FROM sync_cursors WHERE `key` = :key LIMIT 1")
+    suspend fun getCursor(key: String): Long?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun putCursor(cursor: SyncCursorEntity)
+}
+
+@Database(
+    entities = [
+        LocalEventEntity::class,
+        LocalMetricEntity::class,
+        LocalSnapshotEntity::class,
+        LocalAssetEntity::class,
+        SyncCursorEntity::class,
+    ],
+    version = 1,
+    exportSchema = false,
+)
+abstract class KeeperDatabase : RoomDatabase() {
+    abstract fun dao(): KeeperDao
+
+    companion object {
+        @Volatile
+        private var instance: KeeperDatabase? = null
+
+        fun getInstance(context: Context): KeeperDatabase {
+            return instance ?: synchronized(this) {
+                instance ?: Room.databaseBuilder(
+                    context.applicationContext,
+                    KeeperDatabase::class.java,
+                    "keeper_android.db",
+                )
+                    .setJournalMode(JournalMode.WRITE_AHEAD_LOGGING)
+                    .build()
+                    .also { instance = it }
+            }
+        }
+    }
+}
