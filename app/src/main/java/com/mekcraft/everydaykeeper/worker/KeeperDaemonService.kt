@@ -78,7 +78,9 @@ class KeeperDaemonService : Service() {
         val settings = SettingsStore(this).load()
         val intervalMs = (settings.screenshotIntervalSec.coerceIn(15, 3600)) * 1000L
         val notif = buildNotification("定时采样已启动（每 ${settings.screenshotIntervalSec}s）")
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            startForeground(NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             startForeground(NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
         } else {
             startForeground(NOTIF_ID, notif)
@@ -159,48 +161,15 @@ class KeeperDaemonService : Service() {
             } finally {
                 runCatching { if (wl?.isHeld == true) wl.release() }
                 if (!stopped.get()) {
-                    scheduleNextAlarm(intervalMs)
+                    scheduleNextAlarm(applicationContext, intervalMs)
                 }
             }
         }
     }
 
-    private fun tickPendingIntent(): PendingIntent {
-        val intent = Intent(this, KeeperDaemonService::class.java).apply {
-            action = ACTION_TICK
-        }
-        val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            PendingIntent.getForegroundService(this, TICK_REQ_CODE, intent, flags)
-        } else {
-            PendingIntent.getService(this, TICK_REQ_CODE, intent, flags)
-        }
-    }
-
-    private fun scheduleNextAlarm(intervalMs: Long) {
-        val am = getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
-        val triggerAt = SystemClock.elapsedRealtime() + intervalMs
-        val pi = tickPendingIntent()
-        runCatching {
-            val canExact = Build.VERSION.SDK_INT < Build.VERSION_CODES.S || am.canScheduleExactAlarms()
-            if (canExact) {
-                am.setExactAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAt, pi)
-            } else {
-                am.setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAt, pi)
-            }
-        }.onFailure {
-            runCatching { am.setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAt, pi) }
-        }
-    }
-
-    private fun cancelNextAlarm() {
-        val am = getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
-        runCatching { am.cancel(tickPendingIntent()) }
-    }
-
     private fun stopLoopAndSelf() {
         stopped.set(true)
-        cancelNextAlarm()
+        cancelNextAlarm(applicationContext)
         loopJob?.cancel()
         loopJob = null
         DaemonStateHolder.update { it.copy(running = false) }
@@ -208,9 +177,19 @@ class KeeperDaemonService : Service() {
         stopSelf()
     }
 
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        val settings = SettingsStore(this).load()
+        val intervalMs = (settings.screenshotIntervalSec.coerceIn(15, 3600)) * 1000L
+        if (!stopped.get()) {
+            scheduleNextAlarm(applicationContext, intervalMs)
+        }
+        stopSelf()
+    }
+
     override fun onDestroy() {
-        stopped.set(true)
-        cancelNextAlarm()
+        if (stopped.get()) {
+            cancelNextAlarm(applicationContext)
+        }
         loopJob?.cancel()
         scope.cancel()
         DaemonStateHolder.update { it.copy(running = false) }
@@ -257,7 +236,36 @@ class KeeperDaemonService : Service() {
         private const val NOTIF_ID = 1001
         private const val TICK_REQ_CODE = 1002
         private const val ACTION_STOP = "com.mekcraft.everydaykeeper.ACTION_STOP_DAEMON"
-        private const val ACTION_TICK = "com.mekcraft.everydaykeeper.ACTION_TICK_DAEMON"
+        const val ACTION_TICK = "com.mekcraft.everydaykeeper.ACTION_TICK_DAEMON"
+
+        private fun tickPendingIntent(context: Context): PendingIntent {
+            val intent = Intent(context, DaemonAlarmReceiver::class.java).apply {
+                action = ACTION_TICK
+            }
+            val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            return PendingIntent.getBroadcast(context, TICK_REQ_CODE, intent, flags)
+        }
+
+        fun scheduleNextAlarm(context: Context, intervalMs: Long) {
+            val am = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
+            val triggerAt = SystemClock.elapsedRealtime() + intervalMs
+            val pi = tickPendingIntent(context)
+            runCatching {
+                val canExact = Build.VERSION.SDK_INT < Build.VERSION_CODES.S || am.canScheduleExactAlarms()
+                if (canExact) {
+                    am.setExactAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAt, pi)
+                } else {
+                    am.setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAt, pi)
+                }
+            }.onFailure {
+                runCatching { am.setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAt, pi) }
+            }
+        }
+
+        fun cancelNextAlarm(context: Context) {
+            val am = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
+            runCatching { am.cancel(tickPendingIntent(context)) }
+        }
 
         fun start(context: Context) {
             val intent = Intent(context, KeeperDaemonService::class.java)

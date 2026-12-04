@@ -24,9 +24,9 @@ import java.util.concurrent.TimeUnit
 
 class KeeperApiClient(
     private val http: OkHttpClient = OkHttpClient.Builder()
-        .connectTimeout(10, TimeUnit.SECONDS)
-        .readTimeout(30, TimeUnit.SECONDS)
-        .writeTimeout(60, TimeUnit.SECONDS)
+        .connectTimeout(4, TimeUnit.SECONDS)
+        .readTimeout(20, TimeUnit.SECONDS)
+        .writeTimeout(45, TimeUnit.SECONDS)
         .build(),
 ) {
     private val json = Json {
