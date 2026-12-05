@@ -58,6 +58,9 @@ private class FakeKeeperDao : KeeperDao {
     override suspend fun markAssetSynced(id: String) {
         assets.replaceAll { if (it.id == id) it.copy(synced = true) else it }
     }
+    override suspend fun deleteAssetById(id: String) {
+        assets.removeAll { it.id == id }
+    }
     override suspend fun countUnsyncedAssets() = assets.count { !it.synced }
 
     override suspend fun getCursor(key: String) = cursors[key]

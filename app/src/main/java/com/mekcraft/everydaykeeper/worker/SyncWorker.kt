@@ -31,6 +31,7 @@ import com.mekcraft.everydaykeeper.data.local.KeeperDao
 import com.mekcraft.everydaykeeper.data.local.LocalAssetEntity
 import com.mekcraft.everydaykeeper.data.local.SettingsStore
 import com.mekcraft.everydaykeeper.data.remote.KeeperApiClient
+import com.mekcraft.everydaykeeper.data.remote.RouteManager
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.Json
@@ -287,7 +288,16 @@ class SyncWorker(
                     }
                 },
             )
-            val flushed = engine.flushOutbox(settings, nowMs)
+            val resolvedUrl = RouteManager.resolveBaseUrl(context, settings)
+            var effectiveSettings = settings.copy(baseUrl = resolvedUrl)
+            var flushed = engine.flushOutbox(effectiveSettings, nowMs)
+            if (flushed.errors.isNotEmpty() && flushed.eventsSynced == 0 && flushed.assetsSynced == 0 && flushed.metricsSynced == 0) {
+                val fallbackUrl = RouteManager.markFailedAndFailover(context, settings, resolvedUrl)
+                if (fallbackUrl != null) {
+                    effectiveSettings = settings.copy(baseUrl = fallbackUrl)
+                    flushed = engine.flushOutbox(effectiveSettings, nowMs)
+                }
+            }
             flushed.copy(
                 eventsCollected = evs.size,
                 iconsCollected = iconCnt,

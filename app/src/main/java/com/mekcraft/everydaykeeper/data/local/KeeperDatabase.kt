@@ -120,6 +120,9 @@ interface KeeperDao {
     @Query("UPDATE local_assets SET synced = 1 WHERE id = :id")
     suspend fun markAssetSynced(id: String)
 
+    @Query("DELETE FROM local_assets WHERE id = :id")
+    suspend fun deleteAssetById(id: String)
+
     @Query("SELECT COUNT(*) FROM local_assets WHERE synced = 0")
     suspend fun countUnsyncedAssets(): Int
 

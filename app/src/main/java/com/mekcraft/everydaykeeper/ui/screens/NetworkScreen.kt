@@ -2,6 +2,7 @@ package com.mekcraft.everydaykeeper.ui.screens
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -23,12 +24,18 @@ import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.CloudQueue
 import androidx.compose.material.icons.rounded.Dns
+import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.Hub
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.NetworkCheck
+import androidx.compose.material.icons.rounded.Public
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Smartphone
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material3.Button
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
@@ -41,6 +48,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.mekcraft.everydaykeeper.core.model.NetworkDiagnosticResult
+import com.mekcraft.everydaykeeper.data.remote.RouteProbeStatus
+import com.mekcraft.everydaykeeper.data.remote.RouteState
+import com.mekcraft.everydaykeeper.data.remote.RouteType
 import com.mekcraft.everydaykeeper.ui.theme.KeeperColors
 import java.util.Locale
 
@@ -48,24 +58,30 @@ import java.util.Locale
 fun NetworkScreen(
     deviceName: String,
     serverStatusText: String,
+    routeState: RouteState,
     netDiag: NetworkDiagnosticResult?,
     netDiagStatus: String,
     probing: Boolean,
+    onProbeRoutes: () -> Unit,
+    onSelectRoute: (String?) -> Unit,
     onRunSpeedTest: () -> Unit,
     onRunPingOnly: () -> Unit,
 ) {
+    val activeRoute = routeState.activeRoute
     val mode = netDiag?.tailscale?.mode
-    val accentColor = when (mode) {
-        "direct" -> KeeperColors.Emerald
-        "relay" -> KeeperColors.Amber
-        "local" -> KeeperColors.Cyan
+    val accentColor = when {
+        activeRoute?.type == RouteType.LAN_GATEWAY -> KeeperColors.Cyan
+        activeRoute?.type == RouteType.WIREGUARD_RELAY || activeRoute?.type == RouteType.WIREGUARD_SAKURAFRP -> KeeperColors.Indigo
+        mode == "direct" -> KeeperColors.Emerald
+        mode == "relay" -> KeeperColors.Amber
+        activeRoute != null -> KeeperColors.Emerald
         else -> KeeperColors.TextMuted
     }
-    val modeTitle = when (mode) {
-        "direct" -> "Tailscale 直连 (Direct P2P)"
-        "relay" -> "Tailscale 中转 (DERP ${netDiag?.tailscale?.relay?.uppercase().orEmpty()})"
-        "local" -> "本地回环连接"
-        else -> if (netDiag != null) "非 Tailscale 通道" else "等待网络链路探测"
+    val modeTitle = when {
+        activeRoute != null -> "${activeRoute.name} (${if (routeState.pinnedRouteId != null) "手动锁定" else "自动优选"})"
+        mode == "direct" -> "Tailscale 直连 (Direct P2P)"
+        mode == "relay" -> "Tailscale 中转 (DERP ${netDiag?.tailscale?.relay?.uppercase().orEmpty()})"
+        else -> "等待网络链路探测"
     }
 
     Column(
@@ -131,28 +147,88 @@ fun NetworkScreen(
 
                 HorizontalDivider(color = KeeperColors.Border)
 
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(
-                        text = modeTitle,
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        color = accentColor,
-                    )
-                    if (netDiag != null) {
-                        val ts = netDiag.tailscale
-                        val details = buildList {
-                            if (ts.peerName.isNotBlank()) add("节点 ${ts.peerName}")
-                            if (netDiag.clientIp.isNotBlank()) add("IP ${netDiag.clientIp}")
-                            if (ts.relay.isNotBlank()) add("Home DERP ${ts.relay}")
-                        }.joinToString(" · ")
-                        if (details.isNotEmpty()) {
-                            Text(details, style = MaterialTheme.typography.bodySmall, color = KeeperColors.TextSecondary)
-                        }
-                        if (ts.curAddr.isNotBlank()) {
-                            Text("直连端点：${ts.curAddr}", style = MaterialTheme.typography.labelSmall, color = KeeperColors.TextMuted)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp), modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = modeTitle,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = accentColor,
+                        )
+                        Text(
+                            text = activeRoute?.baseUrl ?: netDiagStatus,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = KeeperColors.TextMuted,
+                        )
+                    }
+                    if (routeState.pinnedRouteId != null) {
+                        OutlinedButton(onClick = { onSelectRoute(null) }) {
+                            Text("恢复自动", style = MaterialTheme.typography.labelSmall)
                         }
                     }
-                    Text(netDiagStatus, style = MaterialTheme.typography.labelSmall, color = KeeperColors.TextMuted)
+                }
+            }
+        }
+
+        // 4-Route Status Matrix
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(16.dp))
+                .background(KeeperColors.Surface)
+                .border(1.dp, KeeperColors.Border, RoundedCornerShape(16.dp))
+                .padding(14.dp),
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "多链路自动探测",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = KeeperColors.TextPrimary,
+                    )
+                    IconButton(
+                        onClick = onProbeRoutes,
+                        enabled = !routeState.probing,
+                        modifier = Modifier.size(30.dp),
+                    ) {
+                        Icon(
+                            Icons.Rounded.Refresh,
+                            contentDescription = "重新探测",
+                            tint = if (routeState.probing) KeeperColors.TextMuted else KeeperColors.Indigo,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                }
+                if (routeState.statuses.isEmpty()) {
+                    Text(
+                        text = if (routeState.probing) "并发探测 4 条链路中…" else "点击右上角探测可用链路",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = KeeperColors.TextMuted,
+                    )
+                } else {
+                    routeState.statuses.forEach { st ->
+                        RouteStatusRow(
+                            status = st,
+                            isActive = routeState.activeRoute?.id == st.candidate.id,
+                            isPinned = routeState.pinnedRouteId == st.candidate.id,
+                            onClick = {
+                                if (routeState.pinnedRouteId == st.candidate.id) {
+                                    onSelectRoute(null)
+                                } else {
+                                    onSelectRoute(st.candidate.id)
+                                }
+                            },
+                        )
+                    }
                 }
             }
         }
@@ -220,6 +296,83 @@ fun NetworkScreen(
                 Text("仅测延时")
             }
         }
+    }
+}
+
+@Composable
+private fun RouteStatusRow(
+    status: RouteProbeStatus,
+    isActive: Boolean,
+    isPinned: Boolean,
+    onClick: () -> Unit,
+) {
+    val dotColor = when {
+        status.reachable && status.mode == "relay" -> KeeperColors.Amber
+        status.reachable -> KeeperColors.Emerald
+        else -> KeeperColors.TextMuted.copy(alpha = 0.45f)
+    }
+    val routeIcon = when (status.candidate.type) {
+        RouteType.LAN_GATEWAY -> Icons.Rounded.Home
+        RouteType.TAILSCALE -> Icons.Rounded.Bolt
+        RouteType.WIREGUARD_RELAY -> Icons.Rounded.Hub
+        RouteType.WIREGUARD_SAKURAFRP -> Icons.Rounded.Public
+        RouteType.CUSTOM -> Icons.Rounded.Dns
+    }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(if (isActive) KeeperColors.Emerald.copy(alpha = 0.08f) else KeeperColors.Canvas)
+            .border(
+                width = 1.dp,
+                color = if (isActive) KeeperColors.Emerald.copy(alpha = 0.55f) else KeeperColors.Border,
+                shape = RoundedCornerShape(12.dp),
+            )
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .size(8.dp)
+                .clip(CircleShape)
+                .background(dotColor),
+        )
+        Icon(
+            imageVector = routeIcon,
+            contentDescription = null,
+            tint = if (isActive) KeeperColors.Emerald else KeeperColors.TextSecondary,
+            modifier = Modifier.size(18.dp),
+        )
+        Column(modifier = Modifier.weight(1f)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    text = status.candidate.name,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Medium,
+                    color = KeeperColors.TextPrimary,
+                )
+                if (isPinned) {
+                    Icon(Icons.Rounded.Lock, contentDescription = "已锁定", tint = KeeperColors.Amber, modifier = Modifier.size(13.dp))
+                }
+            }
+            Text(
+                text = status.candidate.subtitle,
+                style = MaterialTheme.typography.labelSmall,
+                color = KeeperColors.TextMuted,
+            )
+        }
+        Text(
+            text = when {
+                status.reachable && status.rttMs != null -> "${status.rttMs} ms"
+                status.reachable -> "在线"
+                else -> status.error.ifBlank { "离线" }
+            },
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.SemiBold,
+            color = if (status.reachable) dotColor else KeeperColors.TextMuted,
+        )
     }
 }
 

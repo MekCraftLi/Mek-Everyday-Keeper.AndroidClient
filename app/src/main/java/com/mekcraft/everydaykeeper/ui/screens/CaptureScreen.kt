@@ -13,25 +13,35 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Apps
 import androidx.compose.material.icons.rounded.CameraAlt
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.ChevronLeft
+import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.CloudUpload
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Image
+import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Security
+import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material.icons.rounded.WarningAmber
@@ -97,9 +107,11 @@ fun CaptureScreen(
     onToggleWifiOnly: (Boolean) -> Unit,
     onRequestShizuku: () -> Unit,
     onSyncNow: () -> Unit,
+    onDeletePendingAsset: (LocalAssetEntity) -> Unit,
 ) {
     val context = LocalContext.current
-    var previewAsset by remember { mutableStateOf<LocalAssetEntity?>(null) }
+    var showGallery by remember { mutableStateOf(false) }
+    var previewIndex by remember { mutableStateOf<Int?>(null) }
 
     Column(
         modifier = Modifier
@@ -295,86 +307,205 @@ fun CaptureScreen(
             }
         }
 
-        // Local Queue & Last Sync Result
+        // Compact Visual Outbox Dock (icon pills + tap to open 3-col gallery)
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(14.dp))
                 .background(KeeperColors.Surface)
                 .border(1.dp, KeeperColors.Border, RoundedCornerShape(14.dp))
-                .padding(16.dp),
+                .clickable(enabled = pendingAssets.isNotEmpty()) { showGallery = true }
+                .padding(14.dp),
         ) {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("本地 Outbox 缓冲队列", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    DaemonMetricCell("待传事件", "${queueCounts.events}")
-                    DaemonMetricCell("待传指标", "${queueCounts.metrics}")
-                    DaemonMetricCell("待传实体", "${queueCounts.entities}")
-                    DaemonMetricCell("待传媒体", "${queueCounts.assets}")
-                }
-                HorizontalDivider(color = KeeperColors.Border)
-                if (pendingAssets.isEmpty()) {
-                    Text(
-                        text = "待上传媒体预览：当前队列为空",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = KeeperColors.TextMuted,
-                    )
-                } else {
-                    Text(
-                        text = "待上传媒体预览（最近 ${pendingAssets.size} 张，点击放大）",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = KeeperColors.TextSecondary,
-                    )
-                    LazyRow(
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        modifier = Modifier.fillMaxWidth(),
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("本地缓冲队列", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
-                        items(pendingAssets, key = { it.id }) { asset ->
-                            PendingAssetThumb(
-                                context = context,
-                                asset = asset,
-                                onClick = { previewAsset = asset },
+                        Text(
+                            text = if (pendingAssets.isNotEmpty()) "查看 ${pendingAssets.size} 张" else "已同步",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (pendingAssets.isNotEmpty()) KeeperColors.Indigo else KeeperColors.Emerald,
+                            fontWeight = FontWeight.Medium,
+                        )
+                        if (pendingAssets.isNotEmpty()) {
+                            Icon(
+                                Icons.Rounded.ChevronRight,
+                                contentDescription = null,
+                                tint = KeeperColors.Indigo,
+                                modifier = Modifier.size(16.dp),
                             )
                         }
                     }
                 }
-                if (syncSummaryText.isNotBlank()) {
-                    HorizontalDivider(color = KeeperColors.Border)
-                    Text(syncSummaryText, style = MaterialTheme.typography.bodySmall, color = KeeperColors.TextSecondary)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    QueuePill(Modifier.weight(1f), Icons.Rounded.History, "${queueCounts.events}", "事件", KeeperColors.Indigo)
+                    QueuePill(Modifier.weight(1f), Icons.Rounded.Speed, "${queueCounts.metrics}", "指标", KeeperColors.Cyan)
+                    QueuePill(Modifier.weight(1f), Icons.Rounded.Apps, "${queueCounts.entities}", "图标", KeeperColors.Amber)
+                    QueuePill(Modifier.weight(1f), Icons.Rounded.PhotoLibrary, "${queueCounts.assets}", "媒体", KeeperColors.Emerald)
                 }
             }
         }
     }
 
-    previewAsset?.let { asset ->
-        PendingAssetPreviewDialog(
+    if (showGallery) {
+        PendingMediaGalleryDialog(
             context = context,
-            asset = asset,
-            onDismiss = { previewAsset = null },
+            assets = pendingAssets,
+            syncing = syncing,
+            onSyncNow = onSyncNow,
+            onOpenIndex = { idx -> previewIndex = idx },
+            onDismiss = { showGallery = false },
         )
+    }
+
+    previewIndex?.let { idx ->
+        val safeIdx = idx.coerceIn(0, (pendingAssets.size - 1).coerceAtLeast(0))
+        val asset = pendingAssets.getOrNull(safeIdx)
+        if (asset != null) {
+            PendingAssetPreviewDialog(
+                context = context,
+                asset = asset,
+                index = safeIdx,
+                total = pendingAssets.size,
+                onPrev = if (safeIdx > 0) ({ previewIndex = safeIdx - 1 }) else null,
+                onNext = if (safeIdx < pendingAssets.lastIndex) ({ previewIndex = safeIdx + 1 }) else null,
+                onDelete = {
+                    onDeletePendingAsset(asset)
+                    if (pendingAssets.size <= 1) {
+                        previewIndex = null
+                    } else if (safeIdx >= pendingAssets.lastIndex) {
+                        previewIndex = (safeIdx - 1).coerceAtLeast(0)
+                    }
+                },
+                onDismiss = { previewIndex = null },
+            )
+        } else {
+            previewIndex = null
+        }
     }
 }
 
 @Composable
-private fun PendingAssetThumb(
+private fun QueuePill(
+    modifier: Modifier,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    count: String,
+    label: String,
+    accent: Color,
+) {
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(10.dp))
+            .background(KeeperColors.Canvas)
+            .border(1.dp, KeeperColors.Border, RoundedCornerShape(10.dp))
+            .padding(vertical = 8.dp, horizontal = 6.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        Icon(icon, contentDescription = null, tint = accent, modifier = Modifier.size(16.dp))
+        Text(count, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = KeeperColors.TextPrimary)
+        Text(label, style = MaterialTheme.typography.labelSmall, color = KeeperColors.TextMuted)
+    }
+}
+
+@Composable
+private fun PendingMediaGalleryDialog(
+    context: Context,
+    assets: List<LocalAssetEntity>,
+    syncing: Boolean,
+    onSyncNow: () -> Unit,
+    onOpenIndex: (Int) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(KeeperColors.Canvas)
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "待上传媒体 (${assets.size})",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = KeeperColors.TextPrimary,
+                )
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    IconButton(onClick = onSyncNow, enabled = !syncing && assets.isNotEmpty()) {
+                        Icon(
+                            Icons.Rounded.CloudUpload,
+                            contentDescription = "立即上传",
+                            tint = if (syncing) KeeperColors.TextMuted else KeeperColors.Emerald,
+                        )
+                    }
+                    IconButton(onClick = onDismiss) {
+                        Icon(Icons.Rounded.Close, contentDescription = "关闭", tint = KeeperColors.TextPrimary)
+                    }
+                }
+            }
+            if (assets.isEmpty()) {
+                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Text("队列已清空", color = KeeperColors.TextMuted)
+                }
+            } else {
+                LazyVerticalGrid(
+                    columns = GridCells.Fixed(3),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxSize(),
+                ) {
+                    itemsIndexed(assets, key = { _, a -> a.id }) { idx, asset ->
+                        PendingAssetGridTile(
+                            context = context,
+                            asset = asset,
+                            onClick = { onOpenIndex(idx) },
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PendingAssetGridTile(
     context: Context,
     asset: LocalAssetEntity,
     onClick: () -> Unit,
 ) {
     val bmp by produceState<ImageBitmap?>(initialValue = null, asset.id, asset.contentUri) {
         value = withContext(Dispatchers.IO) {
-            decodeSampledBitmap(context, asset.contentUri, 280)?.asImageBitmap()
+            decodeSampledBitmap(context, asset.contentUri, 320)?.asImageBitmap()
         }
     }
     val timeStr = remember(asset.capturedAt) {
-        SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date(asset.capturedAt))
+        SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(asset.capturedAt))
     }
     Box(
         modifier = Modifier
-            .width(88.dp)
-            .height(142.dp)
+            .fillMaxWidth()
+            .aspectRatio(0.66f)
             .clip(RoundedCornerShape(10.dp))
-            .background(KeeperColors.Canvas)
+            .background(KeeperColors.Surface)
             .border(1.dp, KeeperColors.Border, RoundedCornerShape(10.dp))
             .clickable(onClick = onClick),
     ) {
@@ -390,15 +521,15 @@ private fun PendingAssetThumb(
                 Icon(Icons.Rounded.Image, contentDescription = null, tint = KeeperColors.TextMuted)
             }
         }
-        Column(
+        Box(
             modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .fillMaxWidth()
+                .align(Alignment.BottomEnd)
+                .padding(5.dp)
+                .clip(RoundedCornerShape(6.dp))
                 .background(Color.Black.copy(alpha = 0.65f))
-                .padding(horizontal = 6.dp, vertical = 4.dp),
+                .padding(horizontal = 5.dp, vertical = 2.dp),
         ) {
-            Text(timeStr, style = MaterialTheme.typography.labelSmall, color = Color.White, fontWeight = FontWeight.Medium)
-            Text("${asset.sizeBytes / 1024} KB", style = MaterialTheme.typography.labelSmall, color = Color.White.copy(alpha = 0.78f))
+            Text(timeStr, style = MaterialTheme.typography.labelSmall, color = Color.White)
         }
     }
 }
@@ -407,6 +538,11 @@ private fun PendingAssetThumb(
 private fun PendingAssetPreviewDialog(
     context: Context,
     asset: LocalAssetEntity,
+    index: Int,
+    total: Int,
+    onPrev: (() -> Unit)?,
+    onNext: (() -> Unit)?,
+    onDelete: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     val bmp by produceState<ImageBitmap?>(initialValue = null, asset.id, asset.contentUri) {
@@ -415,7 +551,7 @@ private fun PendingAssetPreviewDialog(
         }
     }
     val timeStr = remember(asset.capturedAt) {
-        SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault()).format(Date(asset.capturedAt))
+        SimpleDateFormat("MM-dd HH:mm:ss", Locale.getDefault()).format(Date(asset.capturedAt))
     }
     Dialog(
         onDismissRequest = onDismiss,
@@ -424,7 +560,7 @@ private fun PendingAssetPreviewDialog(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(Color.Black.copy(alpha = 0.92f))
+                .background(Color.Black.copy(alpha = 0.94f))
                 .padding(16.dp),
         ) {
             if (bmp != null) {
@@ -434,11 +570,11 @@ private fun PendingAssetPreviewDialog(
                     contentScale = ContentScale.Fit,
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(vertical = 48.dp),
+                        .padding(vertical = 52.dp),
                 )
             } else {
                 Text(
-                    text = "图片文件不存在或无法解码",
+                    text = "文件不存在",
                     color = Color.White,
                     modifier = Modifier.align(Alignment.Center),
                 )
@@ -450,16 +586,46 @@ private fun PendingAssetPreviewDialog(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Column {
-                    Text(timeStr, color = Color.White, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                    Text(
-                        "${asset.kind} · ${asset.width ?: "?"}×${asset.height ?: "?"} · ${asset.sizeBytes / 1024} KB",
-                        color = Color.White.copy(alpha = 0.75f),
-                        style = MaterialTheme.typography.bodySmall,
+                Text(
+                    text = "${index + 1}/$total · $timeStr",
+                    color = Color.White,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Medium,
+                )
+                Row {
+                    IconButton(onClick = onDelete) {
+                        Icon(Icons.Rounded.DeleteOutline, contentDescription = "删除", tint = KeeperColors.Rose)
+                    }
+                    IconButton(onClick = onDismiss) {
+                        Icon(Icons.Rounded.Close, contentDescription = "关闭", tint = Color.White)
+                    }
+                }
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .align(Alignment.BottomCenter),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                IconButton(onClick = { onPrev?.invoke() }, enabled = onPrev != null) {
+                    Icon(
+                        Icons.Rounded.ChevronLeft,
+                        contentDescription = "上一张",
+                        tint = if (onPrev != null) Color.White else Color.White.copy(alpha = 0.25f),
                     )
                 }
-                IconButton(onClick = onDismiss) {
-                    Icon(Icons.Rounded.Close, contentDescription = "关闭", tint = Color.White)
+                Text(
+                    text = "${asset.width ?: "?"}×${asset.height ?: "?"} · ${asset.sizeBytes / 1024} KB",
+                    color = Color.White.copy(alpha = 0.7f),
+                    style = MaterialTheme.typography.labelMedium,
+                )
+                IconButton(onClick = { onNext?.invoke() }, enabled = onNext != null) {
+                    Icon(
+                        Icons.Rounded.ChevronRight,
+                        contentDescription = "下一张",
+                        tint = if (onNext != null) Color.White else Color.White.copy(alpha = 0.25f),
+                    )
                 }
             }
         }

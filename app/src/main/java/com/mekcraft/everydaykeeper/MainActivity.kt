@@ -45,7 +45,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.ContextCompat
+import android.net.ConnectivityManager
+import android.net.Network
 import com.mekcraft.everydaykeeper.collector.ShizukuScreenshotBridge
+import com.mekcraft.everydaykeeper.collector.TimedScreenshotCollector
 import com.mekcraft.everydaykeeper.core.category.AppClassifier
 import com.mekcraft.everydaykeeper.core.model.NetworkDiagnosticResult
 import com.mekcraft.everydaykeeper.data.local.AgentSettings
@@ -53,6 +56,8 @@ import com.mekcraft.everydaykeeper.data.local.KeeperDatabase
 import com.mekcraft.everydaykeeper.data.local.LocalAssetEntity
 import com.mekcraft.everydaykeeper.data.local.SettingsStore
 import com.mekcraft.everydaykeeper.data.remote.KeeperApiClient
+import com.mekcraft.everydaykeeper.data.remote.RouteManager
+import java.io.File
 import com.mekcraft.everydaykeeper.ui.screens.CaptureScreen
 import com.mekcraft.everydaykeeper.ui.screens.NetworkScreen
 import com.mekcraft.everydaykeeper.ui.screens.QueueCounts
@@ -125,6 +130,7 @@ private fun KeeperMainScaffold() {
     var shizukuGranted by remember { mutableStateOf(ShizukuScreenshotBridge.hasShizukuPermission()) }
 
     val daemonStatus by DaemonStateHolder.state.collectAsState()
+    val routeState by RouteManager.state.collectAsState()
     var queueCounts by remember { mutableStateOf(QueueCounts()) }
     var pendingAssets by remember { mutableStateOf<List<LocalAssetEntity>>(emptyList()) }
     var todayModel by remember { mutableStateOf(TodayUiModel()) }
@@ -170,10 +176,23 @@ private fun KeeperMainScaffold() {
         Shizuku.addRequestPermissionResultListener(permListener)
         Shizuku.addBinderReceivedListenerSticky(binderReceivedListener)
         Shizuku.addBinderDeadListener(binderDeadListener)
+
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+        val netCb = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                scope.launch { RouteManager.probeAll(context, currentSettings(), force = true) }
+            }
+            override fun onLost(network: Network) {
+                scope.launch { RouteManager.probeAll(context, currentSettings(), force = true) }
+            }
+        }
+        runCatching { cm?.registerDefaultNetworkCallback(netCb) }
+
         onDispose {
             Shizuku.removeRequestPermissionResultListener(permListener)
             Shizuku.removeBinderReceivedListener(binderReceivedListener)
             Shizuku.removeBinderDeadListener(binderDeadListener)
+            runCatching { cm?.unregisterNetworkCallback(netCb) }
         }
     }
 
@@ -199,9 +218,10 @@ private fun KeeperMainScaffold() {
     suspend fun runNetDiag(measureBandwidth: Boolean) {
         if (probingNet) return
         probingNet = true
-        netDiagStatus = if (measureBandwidth) "正在进行 256KB 上下行测速与 Tailscale 链路探测…" else "正在检测延时与直连状态…"
+        netDiagStatus = if (measureBandwidth) "正在进行 256KB 上下行测速与多链路探测…" else "正在检测延时与直连状态…"
         try {
-            apiClient.probeNetwork(baseUrl, authToken, measureBandwidth = measureBandwidth).fold(
+            val activeUrl = RouteManager.resolveBaseUrl(context, currentSettings())
+            apiClient.probeNetwork(activeUrl, authToken, measureBandwidth = measureBandwidth).fold(
                 onSuccess = { diag ->
                     netDiag = diag
                     val tStr = SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date(diag.measuredAtMs))
@@ -218,7 +238,8 @@ private fun KeeperMainScaffold() {
 
     suspend fun testConnection() {
         serverStatusText = "正在检测 /api/v1/status …"
-        apiClient.getStatus(baseUrl, authToken).fold(
+        val activeUrl = RouteManager.resolveBaseUrl(context, currentSettings())
+        apiClient.getStatus(activeUrl, authToken).fold(
             onSuccess = { st ->
                 serverStatusText = "在线 · v${st.version} · 事件 ${st.counts["window_events"] ?: 0} · 快照 ${st.counts["assets"] ?: 0}"
             },
@@ -237,7 +258,8 @@ private fun KeeperMainScaffold() {
                 KeeperDaemonService.start(context)
             }
         }
-        if (baseUrl.isNotBlank() && authToken.isNotBlank()) {
+        if (authToken.isNotBlank()) {
+            RouteManager.probeAll(context, currentSettings(), force = true)
             testConnection()
             runNetDiag(measureBandwidth = false)
         }
@@ -347,23 +369,56 @@ private fun KeeperMainScaffold() {
                             }
                         }
                     },
+                    onDeletePendingAsset = { asset ->
+                        scope.launch {
+                            withContext(Dispatchers.IO) {
+                                app.database.dao().deleteAssetById(asset.id)
+                                runCatching {
+                                    val u = Uri.parse(asset.contentUri)
+                                    val shotsDir = File(context.filesDir, TimedScreenshotCollector.SHOT_DIR_NAME).canonicalPath
+                                    if (u.scheme == "file" && u.path != null) {
+                                        val f = File(u.path!!)
+                                        if (f.canonicalPath.startsWith(shotsDir)) f.delete()
+                                    }
+                                }
+                            }
+                            refreshDashboardState()
+                        }
+                    },
                 )
 
                 2 -> NetworkScreen(
                     deviceName = deviceName,
                     serverStatusText = serverStatusText,
+                    routeState = routeState,
                     netDiag = netDiag,
                     netDiagStatus = netDiagStatus,
                     probing = probingNet,
+                    onProbeRoutes = {
+                        scope.launch {
+                            RouteManager.probeAll(context, currentSettings(), force = true)
+                            testConnection()
+                            runNetDiag(measureBandwidth = false)
+                        }
+                    },
+                    onSelectRoute = { routeId ->
+                        RouteManager.setPinnedRoute(routeId)
+                        scope.launch {
+                            testConnection()
+                            runNetDiag(measureBandwidth = false)
+                        }
+                    },
                     onRunSpeedTest = {
                         settingsStore.save(currentSettings())
                         scope.launch {
+                            RouteManager.probeAll(context, currentSettings(), force = true)
                             testConnection()
                             runNetDiag(measureBandwidth = true)
                         }
                     },
                     onRunPingOnly = {
                         scope.launch {
+                            RouteManager.probeAll(context, currentSettings(), force = true)
                             testConnection()
                             runNetDiag(measureBandwidth = false)
                         }
