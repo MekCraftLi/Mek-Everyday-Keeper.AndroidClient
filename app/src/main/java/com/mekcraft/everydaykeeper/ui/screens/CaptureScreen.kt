@@ -1,7 +1,13 @@
 package com.mekcraft.everydaykeeper.ui.screens
 
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.net.Uri
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -13,6 +19,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -20,6 +28,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CameraAlt
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Stop
@@ -30,18 +40,36 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import com.mekcraft.everydaykeeper.data.local.LocalAssetEntity
 import com.mekcraft.everydaykeeper.ui.theme.KeeperColors
 import com.mekcraft.everydaykeeper.worker.DaemonRuntimeStatus
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.io.InputStream
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -61,6 +89,7 @@ fun CaptureScreen(
     shizukuRunning: Boolean,
     shizukuGranted: Boolean,
     queueCounts: QueueCounts,
+    pendingAssets: List<LocalAssetEntity>,
     syncSummaryText: String,
     syncing: Boolean,
     onToggleDaemon: (Boolean) -> Unit,
@@ -69,6 +98,9 @@ fun CaptureScreen(
     onRequestShizuku: () -> Unit,
     onSyncNow: () -> Unit,
 ) {
+    val context = LocalContext.current
+    var previewAsset by remember { mutableStateOf<LocalAssetEntity?>(null) }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -280,6 +312,32 @@ fun CaptureScreen(
                     DaemonMetricCell("待传实体", "${queueCounts.entities}")
                     DaemonMetricCell("待传媒体", "${queueCounts.assets}")
                 }
+                HorizontalDivider(color = KeeperColors.Border)
+                if (pendingAssets.isEmpty()) {
+                    Text(
+                        text = "待上传媒体预览：当前队列为空",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = KeeperColors.TextMuted,
+                    )
+                } else {
+                    Text(
+                        text = "待上传媒体预览（最近 ${pendingAssets.size} 张，点击放大）",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = KeeperColors.TextSecondary,
+                    )
+                    LazyRow(
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        items(pendingAssets, key = { it.id }) { asset ->
+                            PendingAssetThumb(
+                                context = context,
+                                asset = asset,
+                                onClick = { previewAsset = asset },
+                            )
+                        }
+                    }
+                }
                 if (syncSummaryText.isNotBlank()) {
                     HorizontalDivider(color = KeeperColors.Border)
                     Text(syncSummaryText, style = MaterialTheme.typography.bodySmall, color = KeeperColors.TextSecondary)
@@ -287,6 +345,150 @@ fun CaptureScreen(
             }
         }
     }
+
+    previewAsset?.let { asset ->
+        PendingAssetPreviewDialog(
+            context = context,
+            asset = asset,
+            onDismiss = { previewAsset = null },
+        )
+    }
+}
+
+@Composable
+private fun PendingAssetThumb(
+    context: Context,
+    asset: LocalAssetEntity,
+    onClick: () -> Unit,
+) {
+    val bmp by produceState<ImageBitmap?>(initialValue = null, asset.id, asset.contentUri) {
+        value = withContext(Dispatchers.IO) {
+            decodeSampledBitmap(context, asset.contentUri, 280)?.asImageBitmap()
+        }
+    }
+    val timeStr = remember(asset.capturedAt) {
+        SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date(asset.capturedAt))
+    }
+    Box(
+        modifier = Modifier
+            .width(88.dp)
+            .height(142.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .background(KeeperColors.Canvas)
+            .border(1.dp, KeeperColors.Border, RoundedCornerShape(10.dp))
+            .clickable(onClick = onClick),
+    ) {
+        if (bmp != null) {
+            Image(
+                bitmap = bmp!!,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
+        } else {
+            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Icon(Icons.Rounded.Image, contentDescription = null, tint = KeeperColors.TextMuted)
+            }
+        }
+        Column(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .background(Color.Black.copy(alpha = 0.65f))
+                .padding(horizontal = 6.dp, vertical = 4.dp),
+        ) {
+            Text(timeStr, style = MaterialTheme.typography.labelSmall, color = Color.White, fontWeight = FontWeight.Medium)
+            Text("${asset.sizeBytes / 1024} KB", style = MaterialTheme.typography.labelSmall, color = Color.White.copy(alpha = 0.78f))
+        }
+    }
+}
+
+@Composable
+private fun PendingAssetPreviewDialog(
+    context: Context,
+    asset: LocalAssetEntity,
+    onDismiss: () -> Unit,
+) {
+    val bmp by produceState<ImageBitmap?>(initialValue = null, asset.id, asset.contentUri) {
+        value = withContext(Dispatchers.IO) {
+            decodeSampledBitmap(context, asset.contentUri, 1600)?.asImageBitmap()
+        }
+    }
+    val timeStr = remember(asset.capturedAt) {
+        SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault()).format(Date(asset.capturedAt))
+    }
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = 0.92f))
+                .padding(16.dp),
+        ) {
+            if (bmp != null) {
+                Image(
+                    bitmap = bmp!!,
+                    contentDescription = null,
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(vertical = 48.dp),
+                )
+            } else {
+                Text(
+                    text = "图片文件不存在或无法解码",
+                    color = Color.White,
+                    modifier = Modifier.align(Alignment.Center),
+                )
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .align(Alignment.TopCenter),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column {
+                    Text(timeStr, color = Color.White, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                    Text(
+                        "${asset.kind} · ${asset.width ?: "?"}×${asset.height ?: "?"} · ${asset.sizeBytes / 1024} KB",
+                        color = Color.White.copy(alpha = 0.75f),
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+                IconButton(onClick = onDismiss) {
+                    Icon(Icons.Rounded.Close, contentDescription = "关闭", tint = Color.White)
+                }
+            }
+        }
+    }
+}
+
+private fun openUriInputStream(context: Context, rawUri: String): InputStream? {
+    return runCatching {
+        val u = Uri.parse(rawUri)
+        if (u.scheme == "file" && u.path != null) {
+            File(u.path!!).inputStream()
+        } else {
+            context.contentResolver.openInputStream(u)
+        }
+    }.getOrNull()
+}
+
+private fun decodeSampledBitmap(context: Context, rawUri: String, maxDim: Int): Bitmap? {
+    return runCatching {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        openUriInputStream(context, rawUri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+        var sample = 1
+        val maxSide = maxOf(bounds.outWidth, bounds.outHeight)
+        while (maxSide > 0 && (maxSide / sample) > maxDim) {
+            sample *= 2
+        }
+        val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+        openUriInputStream(context, rawUri)?.use { BitmapFactory.decodeStream(it, null, opts) }
+    }.getOrNull()
 }
 
 @Composable

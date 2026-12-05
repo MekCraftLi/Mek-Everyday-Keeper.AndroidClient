@@ -114,6 +114,9 @@ interface KeeperDao {
     @Query("SELECT * FROM local_assets WHERE synced = 0 ORDER BY capturedAt ASC LIMIT :limit")
     suspend fun getUnsyncedAssets(limit: Int = 20): List<LocalAssetEntity>
 
+    @Query("SELECT * FROM local_assets WHERE synced = 0 ORDER BY capturedAt DESC LIMIT :limit")
+    suspend fun getUnsyncedAssetsRecent(limit: Int = 60): List<LocalAssetEntity>
+
     @Query("UPDATE local_assets SET synced = 1 WHERE id = :id")
     suspend fun markAssetSynced(id: String)
 

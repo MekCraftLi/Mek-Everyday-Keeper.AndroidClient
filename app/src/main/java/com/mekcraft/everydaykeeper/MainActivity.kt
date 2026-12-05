@@ -50,6 +50,7 @@ import com.mekcraft.everydaykeeper.core.category.AppClassifier
 import com.mekcraft.everydaykeeper.core.model.NetworkDiagnosticResult
 import com.mekcraft.everydaykeeper.data.local.AgentSettings
 import com.mekcraft.everydaykeeper.data.local.KeeperDatabase
+import com.mekcraft.everydaykeeper.data.local.LocalAssetEntity
 import com.mekcraft.everydaykeeper.data.local.SettingsStore
 import com.mekcraft.everydaykeeper.data.remote.KeeperApiClient
 import com.mekcraft.everydaykeeper.ui.screens.CaptureScreen
@@ -125,6 +126,7 @@ private fun KeeperMainScaffold() {
 
     val daemonStatus by DaemonStateHolder.state.collectAsState()
     var queueCounts by remember { mutableStateOf(QueueCounts()) }
+    var pendingAssets by remember { mutableStateOf<List<LocalAssetEntity>>(emptyList()) }
     var todayModel by remember { mutableStateOf(TodayUiModel()) }
     var netDiag by remember { mutableStateOf<NetworkDiagnosticResult?>(null) }
     var netDiagStatus by remember { mutableStateOf("等待链路检测") }
@@ -190,6 +192,7 @@ private fun KeeperMainScaffold() {
             entities = dao.countUnsyncedEntities(),
             assets = dao.countUnsyncedAssets(),
         )
+        pendingAssets = dao.getUnsyncedAssetsRecent(60)
         todayModel = loadLocalTodayInsights(context, app.database)
     }
 
@@ -306,6 +309,7 @@ private fun KeeperMainScaffold() {
                     shizukuRunning = shizukuRunning,
                     shizukuGranted = shizukuGranted,
                     queueCounts = queueCounts,
+                    pendingAssets = pendingAssets,
                     syncSummaryText = syncSummaryText,
                     syncing = syncing,
                     onToggleDaemon = { enable ->

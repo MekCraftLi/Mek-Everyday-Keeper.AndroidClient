@@ -54,6 +54,7 @@ private class FakeKeeperDao : KeeperDao {
 
     override suspend fun insertAssets(assets: List<LocalAssetEntity>) { this.assets.addAll(assets) }
     override suspend fun getUnsyncedAssets(limit: Int) = assets.filter { !it.synced }.take(limit)
+    override suspend fun getUnsyncedAssetsRecent(limit: Int) = assets.filter { !it.synced }.sortedByDescending { it.capturedAt }.take(limit)
     override suspend fun markAssetSynced(id: String) {
         assets.replaceAll { if (it.id == id) it.copy(synced = true) else it }
     }
