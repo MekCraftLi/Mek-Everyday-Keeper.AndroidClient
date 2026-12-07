@@ -68,7 +68,11 @@ object RouteManager {
     private val _state = MutableStateFlow(RouteState())
     val state: StateFlow<RouteState> = _state
 
-    fun defaultCandidates(settings: AgentSettings): List<RouteCandidate> {
+    fun defaultCandidates(context: Context, settings: AgentSettings): List<RouteCandidate> {
+        val embedded = EmbeddedWgManager.configuredTunnelMap(context)
+        val relayEmb = embedded["relay"]
+        val sakuraEmb = embedded["sakurafrp"]
+
         val list = mutableListOf(
             RouteCandidate(
                 id = "rk3506-lan",
@@ -90,19 +94,19 @@ object RouteManager {
             ),
             RouteCandidate(
                 id = "wg-relay",
-                name = "WireGuard Relay",
-                subtitle = "192.168.99.3",
+                name = if (relayEmb != null) "WireGuard Relay (内置)" else "WireGuard Relay",
+                subtitle = if (relayEmb != null) "内置用户态 · ${relayEmb.second}" else "外部 WG · 192.168.99.3",
                 type = RouteType.WIREGUARD_RELAY,
-                baseUrl = "http://192.168.99.3:8780",
+                baseUrl = if (relayEmb != null) "http://${relayEmb.first}" else "http://192.168.99.3:8780",
                 priority = 3,
                 wifiOnly = false,
             ),
             RouteCandidate(
                 id = "wg-sakurafrp",
-                name = "WireGuard SakuraFrp",
-                subtitle = "10.88.0.1",
+                name = if (sakuraEmb != null) "WireGuard SakuraFrp (内置)" else "WireGuard SakuraFrp",
+                subtitle = if (sakuraEmb != null) "内置用户态 · ${sakuraEmb.second}" else "外部 WG · 10.88.0.1",
                 type = RouteType.WIREGUARD_SAKURAFRP,
-                baseUrl = "http://10.88.0.1:8780",
+                baseUrl = if (sakuraEmb != null) "http://${sakuraEmb.first}" else "http://10.88.0.1:8780",
                 priority = 4,
                 wifiOnly = false,
             ),
@@ -136,8 +140,9 @@ object RouteManager {
     }
 
     suspend fun resolveBaseUrl(context: Context, settings: AgentSettings): String {
+        withContext(Dispatchers.IO) { EmbeddedWgManager.ensureStarted(context.applicationContext) }
         val cur = _state.value
-        val candidates = defaultCandidates(settings)
+        val candidates = defaultCandidates(context, settings)
         if (cur.pinnedRouteId != null) {
             val pinned = candidates.firstOrNull { it.id == cur.pinnedRouteId }
             if (pinned != null) return pinned.baseUrl
@@ -173,7 +178,8 @@ object RouteManager {
             return cur.activeRoute
         }
         _state.value = cur.copy(probing = true)
-        val candidates = defaultCandidates(settings)
+        withContext(Dispatchers.IO) { EmbeddedWgManager.ensureStarted(context.applicationContext) }
+        val candidates = defaultCandidates(context, settings)
         val onWifi = isWifiConnected(context)
         val results = coroutineScope {
             candidates.map { cand ->

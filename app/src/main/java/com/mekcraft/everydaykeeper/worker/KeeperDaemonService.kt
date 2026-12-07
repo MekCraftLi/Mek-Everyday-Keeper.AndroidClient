@@ -18,6 +18,7 @@ import androidx.core.content.ContextCompat
 import com.mekcraft.everydaykeeper.MainActivity
 import com.mekcraft.everydaykeeper.collector.CaptureStatus
 import com.mekcraft.everydaykeeper.data.local.SettingsStore
+import com.mekcraft.everydaykeeper.data.remote.EmbeddedWgManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -87,6 +88,7 @@ class KeeperDaemonService : Service() {
         }
 
         DaemonStateHolder.update { it.copy(running = true) }
+        scope.launch { EmbeddedWgManager.ensureStarted(applicationContext) }
 
         if (intent?.action == ACTION_TICK) {
             scope.launch {
@@ -170,6 +172,7 @@ class KeeperDaemonService : Service() {
     private fun stopLoopAndSelf() {
         stopped.set(true)
         cancelNextAlarm(applicationContext)
+        EmbeddedWgManager.stop()
         loopJob?.cancel()
         loopJob = null
         DaemonStateHolder.update { it.copy(running = false) }

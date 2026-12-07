@@ -42,6 +42,11 @@ android {
         buildConfig = true
         aidl = true
     }
+    packaging {
+        jniLibs {
+            useLegacyPackaging = true
+        }
+    }
 }
 
 dependencies {
