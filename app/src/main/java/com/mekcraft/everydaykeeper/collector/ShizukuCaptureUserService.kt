@@ -27,14 +27,20 @@ class ShizukuCaptureUserService : IShizukuCaptureService.Stub() {
                 cmd appops set $pkg SCHEDULE_EXACT_ALARM allow >/dev/null 2>&1 || true
                 am set-standby-bucket $pkg active >/dev/null 2>&1 || true
                 rm -f /data/local/tmp/keeper_watchdog.stop
-                if [ -f /data/local/tmp/keeper_watchdog.pid ]; then
+                if [ -f /data/local/tmp/keeper_watchdog.pid ] && grep -q "WD_VER=2" /data/local/tmp/keeper_watchdog.sh 2>/dev/null; then
                   OLD_PID=${'$'}(cat /data/local/tmp/keeper_watchdog.pid 2>/dev/null)
                   if [ -n "${'$'}OLD_PID" ] && kill -0 "${'$'}OLD_PID" 2>/dev/null; then
                     exit 0
                   fi
                 fi
+                if [ -f /data/local/tmp/keeper_watchdog.pid ]; then
+                  OLD_PID=${'$'}(cat /data/local/tmp/keeper_watchdog.pid 2>/dev/null)
+                  [ -n "${'$'}OLD_PID" ] && kill "${'$'}OLD_PID" 2>/dev/null || true
+                  rm -f /data/local/tmp/keeper_watchdog.pid
+                fi
                 cat <<'WDEOF' > /data/local/tmp/keeper_watchdog.sh
 #!/system/bin/sh
+# WD_VER=2
 PKG="$pkg"
 SVC="$svc"
 PIDFILE="/data/local/tmp/keeper_watchdog.pid"
@@ -42,7 +48,7 @@ STOPFILE="/data/local/tmp/keeper_watchdog.stop"
 echo ${'$'}${'$'} > "${'$'}PIDFILE"
 while [ ! -f "${'$'}STOPFILE" ]; do
   if ! pidof "${'$'}PKG" >/dev/null 2>&1 || ! dumpsys activity services "${'$'}PKG" 2>/dev/null | grep -q "isForeground=true"; then
-    am start-foreground-service -n "${'$'}SVC" >/dev/null 2>&1 || am startservice -n "${'$'}SVC" >/dev/null 2>&1
+    am broadcast --include-stopped-packages -n "${'$'}PKG/.worker.DaemonAlarmReceiver" -a com.mekcraft.everydaykeeper.ACTION_TICK_DAEMON >/dev/null 2>&1 || am start-foreground-service -n "${'$'}SVC" >/dev/null 2>&1 || true
   fi
   sleep $sec
 done
