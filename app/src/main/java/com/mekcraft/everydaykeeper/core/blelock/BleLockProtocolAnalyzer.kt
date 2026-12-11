@@ -452,8 +452,9 @@ object BleLockProtocolAnalyzer {
         val cmd = raw[9].toInt() and 0xFF
         val encFlag = raw[10].toInt() and 0xFF
         val dataLen = raw[11].toInt() and 0xFF
-        val hasFooter = (raw[raw.size - 2].toInt() and 0xFF) == 0x13 &&
-            (raw[raw.size - 1].toInt() and 0xFF) == 0x10
+        val t0 = raw[raw.size - 2].toInt() and 0xFF
+        val t1 = raw[raw.size - 1].toInt() and 0xFF
+        val hasFooter = (t0 == 0x13 && t1 == 0x10) || (t0 == 0x0D && t1 == 0x0A)
 
         val actualPayloadLen = raw.size - 15
         val expectedCrc = raw[raw.size - 3].toInt() and 0xFF

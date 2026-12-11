@@ -398,9 +398,9 @@ object BtsnoopParser {
         if ((bytes[0].toInt() and 0xFF) != 0x7F || (bytes[1].toInt() and 0xFF) != 0x5A) return false
         val dataLen = bytes[11].toInt() and 0xFF
         val expected = 15 + dataLen
-        return bytes.size >= expected &&
-            (bytes[expected - 2].toInt() and 0xFF) == 0x13 &&
-            (bytes[expected - 1].toInt() and 0xFF) == 0x10
+        if (bytes.size < expected) return false
+        val crcActual = bytes[expected - 3].toInt() and 0xFF
+        return BleLockCrypto.crc8Maxim(bytes, 0, expected - 3) == crcActual
     }
 
     private fun isCompleteQm(bytes: ByteArray): Boolean {

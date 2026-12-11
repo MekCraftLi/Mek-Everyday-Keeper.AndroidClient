@@ -124,11 +124,13 @@ object BleLockController {
         val writeWaiter = AtomicReference<CompletableDeferred<Boolean>?>(null)
         val notifyWaiter = AtomicReference<CompletableDeferred<ByteArray>?>(null)
         val rxBuf = ByteArrayOutputStream()
+        val rxDebugChunks = mutableListOf<String>()
         var connectedMs = startMs
         var gattRef: BluetoothGatt? = null
 
         fun onNotifyBytes(chunk: ByteArray) {
             synchronized(rxBuf) {
+                rxDebugChunks.add(BleLockCrypto.bytesToHex(chunk))
                 if (chunk.size >= 2 && (chunk[0].toInt() and 0xFF) == 0x7F && (chunk[1].toInt() and 0xFF) == 0x5A) {
                     rxBuf.reset()
                 }
@@ -139,13 +141,14 @@ object BleLockController {
                     (cur[1].toInt() and 0xFF) == 0x5A
                 ) {
                     val expectedLen = 15 + (cur[11].toInt() and 0xFF)
-                    if (cur.size >= expectedLen &&
-                        (cur[expectedLen - 2].toInt() and 0xFF) == 0x13 &&
-                        (cur[expectedLen - 1].toInt() and 0xFF) == 0x10
-                    ) {
-                        val full = cur.copyOf(expectedLen)
-                        rxBuf.reset()
-                        notifyWaiter.getAndSet(null)?.complete(full)
+                    if (cur.size >= expectedLen) {
+                        val crcActual = cur[expectedLen - 3].toInt() and 0xFF
+                        val crcCalc = BleLockCrypto.crc8Maxim(cur, 0, expectedLen - 3)
+                        if (crcActual == crcCalc) {
+                            val full = cur.copyOf(expectedLen)
+                            rxBuf.reset()
+                            notifyWaiter.getAndSet(null)?.complete(full)
+                        }
                     }
                 }
             }
@@ -304,7 +307,11 @@ object BleLockController {
                 val resp = withTimeoutOrNull(6_000L) { waiter.await() }
                     ?: run {
                         notifyWaiter.set(null)
-                        return Result.failure(IllegalStateException("等待门锁响应超时 ($stepLabel)"))
+                        val rxInfo = synchronized(rxBuf) {
+                            if (rxDebugChunks.isEmpty()) "未收到任何 FFF4 Notify 字节"
+                            else "收到原始 FFF4=${rxDebugChunks.joinToString("+")}"
+                        }
+                        return Result.failure(IllegalStateException("等待门锁响应超时 ($stepLabel | $rxInfo)"))
                     }
 
                 recordedFrames.add(
