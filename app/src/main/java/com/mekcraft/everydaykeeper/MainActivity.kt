@@ -52,21 +52,31 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.ContextCompat
 import android.net.ConnectivityManager
 import android.net.Network
+import com.mekcraft.everydaykeeper.collector.BleLockController
 import com.mekcraft.everydaykeeper.collector.BleLockScanner
+import com.mekcraft.everydaykeeper.collector.LockUnlockResult
 import com.mekcraft.everydaykeeper.collector.ShizukuScreenshotBridge
 import com.mekcraft.everydaykeeper.collector.TimedScreenshotCollector
 import com.mekcraft.everydaykeeper.core.blelock.BleLockCrypto
+import com.mekcraft.everydaykeeper.core.blelock.BleLockFrameBuilder
+import com.mekcraft.everydaykeeper.core.blelock.BleLockProtocolAnalyzer
 import com.mekcraft.everydaykeeper.core.blelock.BleLockReport
 import com.mekcraft.everydaykeeper.core.blelock.BleLockReportGenerator
 import com.mekcraft.everydaykeeper.core.blelock.BtsnoopAnalysisResult
 import com.mekcraft.everydaykeeper.core.blelock.BtsnoopParser
 import com.mekcraft.everydaykeeper.core.blelock.GattInspectionResult
+import com.mekcraft.everydaykeeper.core.blelock.LockProtocol
 import com.mekcraft.everydaykeeper.core.category.AppClassifier
 import com.mekcraft.everydaykeeper.core.model.NetworkDiagnosticResult
+import com.mekcraft.everydaykeeper.core.ulid.Ulid
 import com.mekcraft.everydaykeeper.data.local.AgentSettings
 import com.mekcraft.everydaykeeper.data.local.KeeperDatabase
 import com.mekcraft.everydaykeeper.data.local.LocalAssetEntity
+import com.mekcraft.everydaykeeper.data.local.LocalMetricEntity
+import com.mekcraft.everydaykeeper.data.local.SavedLockKey
+import com.mekcraft.everydaykeeper.data.local.SavedLockKeyStore
 import com.mekcraft.everydaykeeper.data.local.SettingsStore
+import com.mekcraft.everydaykeeper.data.local.UnlockLogEntry
 import com.mekcraft.everydaykeeper.data.remote.KeeperApiClient
 import com.mekcraft.everydaykeeper.data.remote.RouteManager
 import java.io.File
@@ -118,6 +128,7 @@ private fun KeeperMainScaffold() {
     val context = LocalContext.current
     val app = context.applicationContext as KeeperApp
     val settingsStore = remember { SettingsStore(context) }
+    val lockKeyStore = remember { SavedLockKeyStore(context) }
     val apiClient = remember { KeeperApiClient() }
     val scope = rememberCoroutineScope()
 
@@ -147,6 +158,10 @@ private fun KeeperMainScaffold() {
     val daemonStatus by DaemonStateHolder.state.collectAsState()
     val routeState by RouteManager.state.collectAsState()
     val bleScanState by BleLockScanner.state.collectAsState()
+    var savedLockKeys by remember { mutableStateOf(lockKeyStore.loadAll()) }
+    var unlockLogs by remember { mutableStateOf(lockKeyStore.loadUnlockLogs()) }
+    var unlockingKeyId by remember { mutableStateOf<String?>(null) }
+    var lastUnlockResult by remember { mutableStateOf<LockUnlockResult?>(null) }
     var inspectingGattAddr by remember { mutableStateOf<String?>(null) }
     var gattResult by remember { mutableStateOf<GattInspectionResult?>(null) }
     var btsnoopResult by remember { mutableStateOf<BtsnoopAnalysisResult?>(null) }
@@ -337,6 +352,16 @@ private fun KeeperMainScaffold() {
         }
     }
 
+    // Auto-start BLE nearby lock detection when entering the Lock tab with saved keys
+    LaunchedEffect(selectedTab, bleGranted, savedLockKeys.size) {
+        if (selectedTab == 2 && bleGranted && savedLockKeys.isNotEmpty() && !bleScanState.scanning && unlockingKeyId == null) {
+            bluetoothEnabled = BleLockScanner.isBluetoothEnabled(context)
+            if (bluetoothEnabled) {
+                BleLockScanner.startScan(context)
+            }
+        }
+    }
+
     val destinations = remember {
         listOf(
             NavDestination("今日", Icons.Rounded.Dashboard),
@@ -459,6 +484,10 @@ private fun KeeperMainScaffold() {
                     bluetoothEnabled = bluetoothEnabled,
                     shizukuReady = shizukuRunning && shizukuGranted,
                     scanState = bleScanState,
+                    savedKeys = savedLockKeys,
+                    unlockLogs = unlockLogs,
+                    unlockingKeyId = unlockingKeyId,
+                    lastUnlockResult = lastUnlockResult,
                     inspectingAddress = inspectingGattAddr,
                     gattResult = gattResult,
                     btsnoopResult = btsnoopResult,
@@ -474,6 +503,126 @@ private fun KeeperMainScaffold() {
                             BleLockScanner.stopScan(context)
                         } else {
                             BleLockScanner.startScan(context)
+                        }
+                    },
+                    onSaveLockKey = { labelInput, macInput, rawData ->
+                        val cred = BleLockProtocolAnalyzer.decodeCredential(rawData)
+                        if (!cred.valid || (cred.protocol != LockProtocol.TTLOCK && cred.protocol != LockProtocol.ZFLK)) {
+                            cred.error ?: "仅支持有效的 TTLock Base64 或 ZFLK Hex lockData"
+                        } else {
+                            val resolvedMac = (cred.lockMac?.takeIf { it.isNotBlank() } ?: macInput.trim().uppercase())
+                            if (resolvedMac.isBlank()) {
+                                "ZFLK 凭证需填写门锁 MAC 地址（如 AA:BB:CC:DD:EE:FF）"
+                            } else {
+                                val ttMat = if (cred.protocol == LockProtocol.TTLOCK) {
+                                    BleLockFrameBuilder.parseTtlockKeyMaterial(rawData).getOrNull()
+                                } else {
+                                    null
+                                }
+                                val entry = SavedLockKey(
+                                    id = Ulid.generate(),
+                                    label = labelInput.trim().ifBlank { ttMat?.modelNum ?: "门锁 ${resolvedMac.takeLast(8)}" },
+                                    lockMac = resolvedMac,
+                                    protocol = cred.protocol,
+                                    lockData = rawData.trim(),
+                                    aesKeyHex = cred.extractedAesKeyHex,
+                                    validFromMs = cred.validFromMs,
+                                    validUntilMs = cred.validUntilMs,
+                                    isAdmin = ttMat?.adminPwdNum != null,
+                                )
+                                savedLockKeys = lockKeyStore.upsert(entry)
+                                Toast.makeText(context, "已保存本地门锁钥匙：${entry.label}", Toast.LENGTH_SHORT).show()
+                                null
+                            }
+                        }
+                    },
+                    onDeleteLockKey = { key ->
+                        savedLockKeys = lockKeyStore.delete(key.id)
+                    },
+                    onUnlockSavedKey = { key, discoveredAddr ->
+                        if (unlockingKeyId == null) {
+                            scope.launch {
+                                unlockingKeyId = key.id
+                                bleBusyMsg = "准备蓝牙开锁：${key.label}…"
+                                try {
+                                    val unlockedAt = System.currentTimeMillis()
+                                    val res = BleLockController.unlock(
+                                        context = context,
+                                        savedKey = key,
+                                        overrideBleAddress = discoveredAddr,
+                                        onProgress = { msg -> bleBusyMsg = msg },
+                                    )
+                                    lastUnlockResult = res
+
+                                    // 1. Persist local unlock timestamp log immediately
+                                    val logEntry = UnlockLogEntry(
+                                        id = Ulid.generate(unlockedAt),
+                                        lockLabel = key.label,
+                                        lockMac = res.lockMac,
+                                        protocol = res.protocol,
+                                        unlockedAtMs = unlockedAt,
+                                        success = res.success,
+                                        message = res.message,
+                                        batteryPct = res.batteryPct,
+                                        totalMs = res.totalMs,
+                                    )
+                                    unlockLogs = lockKeyStore.appendUnlockLog(logEntry)
+
+                                    // 2. Persist communication report + telemetry metrics to Room (auto-synced to server)
+                                    val report = BleLockReportGenerator.buildReport(
+                                        deviceId = deviceId,
+                                        sourceType = "ble_unlock",
+                                        title = "${if (res.success) "蓝牙开锁成功" else "蓝牙开锁失败"} · ${key.label}",
+                                        manualFrames = res.frames,
+                                        environmentNotes = listOfNotNull(
+                                            "目标门锁：${key.label} (${res.lockMac})",
+                                            "开锁时间：${BleLockProtocolAnalyzer.formatUtc(unlockedAt)}",
+                                            "结果：${res.message}",
+                                            "连接耗时：${res.connectRttMs} ms · 总耗时：${res.totalMs} ms",
+                                            res.batteryPct?.let { "回传电量：$it%" },
+                                        ),
+                                        nowMs = unlockedAt,
+                                    )
+                                    withContext(Dispatchers.IO) {
+                                        val dao = app.database.dao()
+                                        BleLockReportGenerator.saveReport(
+                                            dao = dao,
+                                            reportDir = File(context.filesDir, BleLockReportGenerator.REPORT_DIR_NAME),
+                                            report = report,
+                                        )
+                                        val metrics = mutableListOf(
+                                            LocalMetricEntity(
+                                                deviceId = deviceId,
+                                                metric = "ble_lock.unlock_ms",
+                                                ts = unlockedAt,
+                                                value = res.totalMs.toDouble(),
+                                            ),
+                                            LocalMetricEntity(
+                                                deviceId = deviceId,
+                                                metric = "ble_lock.unlock_ok",
+                                                ts = unlockedAt,
+                                                value = if (res.success) 1.0 else 0.0,
+                                            ),
+                                        )
+                                        res.batteryPct?.let { bat ->
+                                            metrics.add(
+                                                LocalMetricEntity(
+                                                    deviceId = deviceId,
+                                                    metric = "ble_lock.battery_pct",
+                                                    ts = unlockedAt,
+                                                    value = bat.toDouble(),
+                                                ),
+                                            )
+                                        }
+                                        dao.insertMetrics(metrics)
+                                    }
+                                    refreshDashboardState()
+                                    Toast.makeText(context, res.message, Toast.LENGTH_LONG).show()
+                                } finally {
+                                    unlockingKeyId = null
+                                    bleBusyMsg = null
+                                }
+                            }
                         }
                     },
                     onInspectGatt = { dev ->

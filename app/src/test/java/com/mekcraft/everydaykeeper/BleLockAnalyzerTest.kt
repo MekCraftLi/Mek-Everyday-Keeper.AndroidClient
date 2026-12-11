@@ -1,6 +1,7 @@
 package com.mekcraft.everydaykeeper
 
 import com.mekcraft.everydaykeeper.core.blelock.BleLockCrypto
+import com.mekcraft.everydaykeeper.core.blelock.BleLockFrameBuilder
 import com.mekcraft.everydaykeeper.core.blelock.BleLockProtocolAnalyzer
 import com.mekcraft.everydaykeeper.core.blelock.BleLockReportGenerator
 import com.mekcraft.everydaykeeper.core.blelock.BtsnoopParser
@@ -212,6 +213,35 @@ class BleLockAnalyzerTest {
         assertTrue(report.markdown.contains("test_unlock.cfa"))
         assertTrue(report.markdown.contains("UNTTLOCK"))
         assertTrue(report.markdown.contains("90%"))
+    }
+
+    @Test
+    fun ttlockFrameBuilderBuildsValidAuthAndUnlockFrames() {
+        val mac = "50:06:E7:52:D2:44"
+        val keyStr = "11,22,33,44,55,66,77,88,99,AA,BB,CC,DD,EE,FF,00"
+        val encLockKey = BleLockCrypto.encodeTtlockCrcField("1000000", salt = 21)
+        val now = 1796280000000L
+        val payloadJson = """{"lockMac":"$mac","aesKeyStr":"$keyStr","lockKey":"$encLockKey","uid":42,"lockFlagPos":0,"lockVersion":{"protocolType":5,"protocolVersion":3,"scene":2,"groupId":1,"orgId":1},"startDate":${now - 3600_000L},"endDate":${now + 86400_000L},"timezoneRawOffset":28800000,"modelNum":"SN8503"}"""
+        val lockData = BleLockCrypto.encryptBySciener(payloadJson, mac)
+
+        val keyMat = BleLockFrameBuilder.parseTtlockKeyMaterial(lockData).getOrThrow()
+        assertEquals(mac, keyMat.lockMac)
+        assertEquals(1000000L, keyMat.lockKeyNum)
+        assertEquals(42L, keyMat.uid)
+
+        val checkUser = BleLockFrameBuilder.buildCheckUserTimeFrame(keyMat)
+        val decUser = BleLockProtocolAnalyzer.decodeFrame(checkUser, LockProtocol.TTLOCK, FrameDirection.APP_TO_LOCK, keyMat.aesKey)
+        assertEquals(true, decUser.checksumValid)
+        assertEquals("0x55", decUser.commandCode)
+        assertEquals("42", decUser.fields["UID"])
+
+        val randomChallenge = 12345L
+        val unlockFrame = BleLockFrameBuilder.buildUnlockFrame(keyMat, randomChallenge, now)
+        val decUnlock = BleLockProtocolAnalyzer.decodeFrame(unlockFrame, LockProtocol.TTLOCK, FrameDirection.APP_TO_LOCK, keyMat.aesKey)
+        assertEquals(true, decUnlock.checksumValid)
+        assertEquals("0x47", decUnlock.commandCode)
+        assertTrue(decUnlock.fields["unlockKey (lockKey+random)"]?.startsWith("1012345 ") == true)
+        assertEquals(2, BleLockFrameBuilder.splitChunks(unlockFrame, 20).size)
     }
 
     private fun buildSyntheticBtsnoop(attPdus: List<Triple<Boolean, Long, ByteArray>>): ByteArray {

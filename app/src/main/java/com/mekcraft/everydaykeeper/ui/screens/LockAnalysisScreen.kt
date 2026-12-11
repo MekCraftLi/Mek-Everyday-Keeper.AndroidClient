@@ -21,6 +21,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.BluetoothSearching
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Bluetooth
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ContentCopy
@@ -28,8 +29,10 @@ import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.FileOpen
+import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.Radar
 import androidx.compose.material.icons.rounded.Security
@@ -66,6 +69,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.mekcraft.everydaykeeper.collector.BleLockScanState
+import com.mekcraft.everydaykeeper.collector.LockUnlockResult
 import com.mekcraft.everydaykeeper.core.blelock.BleLockCrypto
 import com.mekcraft.everydaykeeper.core.blelock.BleLockProtocolAnalyzer
 import com.mekcraft.everydaykeeper.core.blelock.BleLockReport
@@ -78,6 +82,8 @@ import com.mekcraft.everydaykeeper.core.blelock.FrameDirection
 import com.mekcraft.everydaykeeper.core.blelock.GattInspectionResult
 import com.mekcraft.everydaykeeper.core.blelock.LockProtocol
 import com.mekcraft.everydaykeeper.core.blelock.SecurityFinding
+import com.mekcraft.everydaykeeper.data.local.SavedLockKey
+import com.mekcraft.everydaykeeper.data.local.UnlockLogEntry
 import com.mekcraft.everydaykeeper.ui.theme.KeeperColors
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -89,6 +95,10 @@ fun LockAnalysisScreen(
     bluetoothEnabled: Boolean,
     shizukuReady: Boolean,
     scanState: BleLockScanState,
+    savedKeys: List<SavedLockKey>,
+    unlockLogs: List<UnlockLogEntry>,
+    unlockingKeyId: String?,
+    lastUnlockResult: LockUnlockResult?,
     inspectingAddress: String?,
     gattResult: GattInspectionResult?,
     btsnoopResult: BtsnoopAnalysisResult?,
@@ -97,6 +107,9 @@ fun LockAnalysisScreen(
     savedReports: List<BleLockReport>,
     onRequestBlePerm: () -> Unit,
     onToggleScan: () -> Unit,
+    onSaveLockKey: (label: String, macOverride: String, rawLockData: String) -> String?,
+    onDeleteLockKey: (SavedLockKey) -> Unit,
+    onUnlockSavedKey: (SavedLockKey, discoveredAddress: String?) -> Unit,
     onInspectGatt: (DiscoveredLockDevice) -> Unit,
     onSaveScanReport: (List<DiscoveredLockDevice>, GattInspectionResult?) -> Unit,
     onPickBtsnoopFile: (aesKeyHex: String?, sm4KeyHex: String?) -> Unit,
@@ -204,12 +217,19 @@ fun LockAnalysisScreen(
                 blePermGranted = blePermGranted,
                 bluetoothEnabled = bluetoothEnabled,
                 scanState = scanState,
+                savedKeys = savedKeys,
+                unlockLogs = unlockLogs,
+                unlockingKeyId = unlockingKeyId,
+                lastUnlockResult = lastUnlockResult,
                 locksOnlyFilter = locksOnlyFilter,
                 inspectingAddress = inspectingAddress,
                 gattResult = gattResult,
                 onRequestBlePerm = onRequestBlePerm,
                 onToggleScan = onToggleScan,
                 onToggleLocksOnly = { locksOnlyFilter = !locksOnlyFilter },
+                onSaveLockKey = onSaveLockKey,
+                onDeleteLockKey = onDeleteLockKey,
+                onUnlockSavedKey = onUnlockSavedKey,
                 onInspectGatt = onInspectGatt,
                 onSaveScanReport = {
                     val targets = if (locksOnlyFilter) {
@@ -337,24 +357,279 @@ private fun ScanAndGattTab(
     blePermGranted: Boolean,
     bluetoothEnabled: Boolean,
     scanState: BleLockScanState,
+    savedKeys: List<SavedLockKey>,
+    unlockLogs: List<UnlockLogEntry>,
+    unlockingKeyId: String?,
+    lastUnlockResult: LockUnlockResult?,
     locksOnlyFilter: Boolean,
     inspectingAddress: String?,
     gattResult: GattInspectionResult?,
     onRequestBlePerm: () -> Unit,
     onToggleScan: () -> Unit,
     onToggleLocksOnly: () -> Unit,
+    onSaveLockKey: (label: String, macOverride: String, rawLockData: String) -> String?,
+    onDeleteLockKey: (SavedLockKey) -> Unit,
+    onUnlockSavedKey: (SavedLockKey, discoveredAddress: String?) -> Unit,
     onInspectGatt: (DiscoveredLockDevice) -> Unit,
     onSaveScanReport: () -> Unit,
 ) {
+    var showAddKeyForm by remember { mutableStateOf(false) }
+    var newKeyLabel by remember { mutableStateOf("") }
+    var newKeyMac by remember { mutableStateOf("") }
+    var newKeyData by remember { mutableStateOf("") }
+    var addKeyError by remember { mutableStateOf<String?>(null) }
+    var showAllLogs by remember { mutableStateOf(false) }
+    val logFmt = remember { SimpleDateFormat("MM-dd HH:mm:ss", Locale.getDefault()) }
+
     if (!blePermGranted) {
         BannerCard(
             icon = Icons.Rounded.Bluetooth,
             accent = KeeperColors.Amber,
             title = "需要蓝牙扫描与连接权限",
-            subtitle = "授权 BLUETOOTH_SCAN / BLUETOOTH_CONNECT 后即可被动监听 TTLock / ZFLK / QMLocker 广播并进行只读 GATT 拓扑探测。",
+            subtitle = "授权 BLUETOOTH_SCAN / BLUETOOTH_CONNECT 后即可自动探测附近门锁、一键蓝牙开锁与只读 GATT 探测。",
             actionLabel = "立即授权",
             onAction = onRequestBlePerm,
         )
+    }
+
+    // Hero Card: Saved Local Keys + Auto-Detect + One-Tap Unlock
+    SectionCard(borderColor = KeeperColors.Emerald.copy(alpha = 0.45f)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Icon(Icons.Rounded.LockOpen, contentDescription = null, tint = KeeperColors.Emerald, modifier = Modifier.size(18.dp))
+                Text("我的门锁 · 本地一键开锁", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+            }
+            OutlinedButton(onClick = {
+                showAddKeyForm = !showAddKeyForm
+                addKeyError = null
+            }) {
+                Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(15.dp))
+                Spacer(Modifier.width(4.dp))
+                Text(if (showAddKeyForm) "收起" else "导入钥匙", style = MaterialTheme.typography.labelSmall)
+            }
+        }
+
+        if (showAddKeyForm) {
+            Spacer(Modifier.height(10.dp))
+            HorizontalDivider(color = KeeperColors.Border)
+            Spacer(Modifier.height(10.dp))
+            OutlinedTextField(
+                value = newKeyLabel,
+                onValueChange = { newKeyLabel = it },
+                label = { Text("门锁备注名（选填，如：主卧门锁）") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Spacer(Modifier.height(6.dp))
+            OutlinedTextField(
+                value = newKeyData,
+                onValueChange = { newKeyData = it },
+                label = { Text("粘贴本地 lockData（TTLock Base64 或 ZFLK Hex）") },
+                minLines = 2,
+                maxLines = 4,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Spacer(Modifier.height(6.dp))
+            OutlinedTextField(
+                value = newKeyMac,
+                onValueChange = { newKeyMac = it },
+                label = { Text("门锁 MAC（TTLock 自动识别，ZFLK 必填）") },
+                placeholder = { Text("如 50:06:E7:52:D2:44") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            if (!addKeyError.isNullOrBlank()) {
+                Spacer(Modifier.height(4.dp))
+                Text(addKeyError!!, style = MaterialTheme.typography.labelSmall, color = KeeperColors.Rose)
+            }
+            Spacer(Modifier.height(8.dp))
+            Button(
+                onClick = {
+                    val err = onSaveLockKey(newKeyLabel, newKeyMac, newKeyData)
+                    if (err == null) {
+                        newKeyLabel = ""
+                        newKeyMac = ""
+                        newKeyData = ""
+                        addKeyError = null
+                        showAddKeyForm = false
+                    } else {
+                        addKeyError = err
+                    }
+                },
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text("验证并保存到手机本地（不上传密钥）")
+            }
+        }
+
+        if (savedKeys.isEmpty()) {
+            Spacer(Modifier.height(8.dp))
+            Text(
+                text = "尚未导入本地门锁钥匙。点击右上角「导入钥匙」粘贴有效 lockData，即可离线自动探测附近门锁并一键蓝牙开锁。",
+                style = MaterialTheme.typography.labelSmall,
+                color = KeeperColors.TextMuted,
+            )
+        } else {
+            Spacer(Modifier.height(10.dp))
+            savedKeys.forEach { key ->
+                val nearby = scanState.devices.firstOrNull { d ->
+                    d.address.equals(key.lockMac, ignoreCase = true) ||
+                        (d.parsedMac != null && d.parsedMac.equals(key.lockMac, ignoreCase = true))
+                }
+                val isUnlocking = unlockingKeyId == key.id
+                val now = System.currentTimeMillis()
+                val expired = key.validUntilMs != null && key.validUntilMs > 0L && key.validUntilMs < now
+
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 4.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(KeeperColors.Canvas)
+                        .border(
+                            width = 1.dp,
+                            color = if (nearby != null) KeeperColors.Emerald.copy(alpha = 0.6f) else KeeperColors.Border,
+                            shape = RoundedCornerShape(12.dp),
+                        )
+                        .padding(12.dp),
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(key.label, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                                Text(
+                                    text = "${key.lockMac} · ${key.protocol.displayName}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontFamily = FontFamily.Monospace,
+                                    color = KeeperColors.TextMuted,
+                                )
+                            }
+                            StatusPill(
+                                text = when {
+                                    nearby != null -> "已靠近 ${nearby.rssi} dBm" + (nearby.batteryPct?.let { " · $it%" } ?: "")
+                                    expired -> "已过期"
+                                    else -> "待靠近/可直连"
+                                },
+                                color = when {
+                                    nearby != null -> KeeperColors.Emerald
+                                    expired -> KeeperColors.Rose
+                                    else -> KeeperColors.TextSecondary
+                                },
+                            )
+                        }
+                        key.validUntilMs?.takeIf { it > 0L }?.let { until ->
+                            Text(
+                                text = "钥匙有效期至：${BleLockProtocolAnalyzer.formatUtc(until)}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (expired) KeeperColors.Rose else KeeperColors.TextSecondary,
+                            )
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                            Button(
+                                onClick = {
+                                    if (blePermGranted) {
+                                        onUnlockSavedKey(key, nearby?.address)
+                                    } else {
+                                        onRequestBlePerm()
+                                    }
+                                },
+                                enabled = unlockingKeyId == null,
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = if (nearby != null) KeeperColors.Emerald else KeeperColors.Indigo,
+                                ),
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Icon(Icons.Rounded.LockOpen, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(if (isUnlocking) "正在蓝牙开锁…" else "一键开锁")
+                            }
+                            IconButton(
+                                onClick = { onDeleteLockKey(key) },
+                                enabled = unlockingKeyId == null,
+                            ) {
+                                Icon(Icons.Rounded.DeleteOutline, contentDescription = "删除本地钥匙", tint = KeeperColors.Rose, modifier = Modifier.size(18.dp))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (lastUnlockResult != null) {
+            Spacer(Modifier.height(8.dp))
+            BannerCard(
+                icon = if (lastUnlockResult.success) Icons.Rounded.CheckCircle else Icons.Rounded.ErrorOutline,
+                accent = if (lastUnlockResult.success) KeeperColors.Emerald else KeeperColors.Rose,
+                title = if (lastUnlockResult.success) "蓝牙开锁成功" else "蓝牙开锁未完成",
+                subtitle = "${lastUnlockResult.message} · 已自动记录开锁时间并保存通信报告",
+            )
+        }
+    }
+
+    // Unlock Timestamp History Card
+    if (unlockLogs.isNotEmpty()) {
+        SectionCard {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Icon(Icons.Rounded.History, contentDescription = null, tint = KeeperColors.Cyan, modifier = Modifier.size(17.dp))
+                    Text("自动开锁时间记录 (${unlockLogs.size})", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                }
+                if (unlockLogs.size > 3) {
+                    Text(
+                        text = if (showAllLogs) "收起" else "展开全部",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = KeeperColors.Indigo,
+                        modifier = Modifier.clickable { showAllLogs = !showAllLogs },
+                    )
+                }
+            }
+            Spacer(Modifier.height(6.dp))
+            val visibleLogs = if (showAllLogs) unlockLogs.take(20) else unlockLogs.take(3)
+            visibleLogs.forEachIndexed { idx, log ->
+                if (idx > 0) HorizontalDivider(color = KeeperColors.Border, modifier = Modifier.padding(vertical = 4.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "${logFmt.format(Date(log.unlockedAtMs))} · ${log.lockLabel}",
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.Medium,
+                            color = KeeperColors.TextPrimary,
+                        )
+                        Text(
+                            text = log.message,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = KeeperColors.TextMuted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    StatusPill(
+                        text = if (log.success) {
+                            "成功" + (log.batteryPct?.let { " $it%" } ?: "")
+                        } else {
+                            "失败"
+                        },
+                        color = if (log.success) KeeperColors.Emerald else KeeperColors.Rose,
+                    )
+                }
+            }
+        }
     }
 
     // Scan Control Card
