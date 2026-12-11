@@ -6,7 +6,6 @@ import android.graphics.BitmapFactory
 import android.net.Uri
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -28,24 +27,18 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Apps
-import androidx.compose.material.icons.rounded.CameraAlt
-import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ChevronLeft
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CloudUpload
 import androidx.compose.material.icons.rounded.DeleteOutline
-import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Image
-import androidx.compose.material.icons.rounded.PhotoLibrary
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.Security
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Sync
-import androidx.compose.material.icons.rounded.WarningAmber
-import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
@@ -73,7 +66,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.mekcraft.everydaykeeper.core.model.NetworkDiagnosticResult
 import com.mekcraft.everydaykeeper.data.local.LocalAssetEntity
+import com.mekcraft.everydaykeeper.data.remote.RouteProbeStatus
+import com.mekcraft.everydaykeeper.data.remote.RouteState
+import com.mekcraft.everydaykeeper.ui.components.PaperSurface
+import com.mekcraft.everydaykeeper.ui.components.SectionHeading
 import com.mekcraft.everydaykeeper.ui.theme.KeeperColors
 import com.mekcraft.everydaykeeper.worker.DaemonRuntimeStatus
 import kotlinx.coroutines.Dispatchers
@@ -91,6 +89,9 @@ data class QueueCounts(
     val assets: Int = 0,
 )
 
+/**
+ * Unified Guard & Connectivity screen (consolidates 60s daemon, outbox, and 4-route network probe).
+ */
 @Composable
 fun CaptureScreen(
     daemonStatus: DaemonRuntimeStatus,
@@ -102,256 +103,325 @@ fun CaptureScreen(
     pendingAssets: List<LocalAssetEntity>,
     syncSummaryText: String,
     syncing: Boolean,
+    serverStatusText: String,
+    routeState: RouteState,
+    netDiag: NetworkDiagnosticResult?,
+    netDiagStatus: String,
+    probingNet: Boolean,
     onToggleDaemon: (Boolean) -> Unit,
     onToggleTimedScreenshot: (Boolean) -> Unit,
     onToggleWifiOnly: (Boolean) -> Unit,
     onRequestShizuku: () -> Unit,
     onSyncNow: () -> Unit,
     onDeletePendingAsset: (LocalAssetEntity) -> Unit,
+    onProbeRoutes: () -> Unit,
+    onSelectRoute: (String?) -> Unit,
+    onRunSpeedTest: () -> Unit,
+    onRunPingOnly: () -> Unit,
 ) {
     val context = LocalContext.current
     var showGallery by remember { mutableStateOf(false) }
     var previewIndex by remember { mutableStateOf<Int?>(null) }
 
+    val activeRoute = routeState.activeRoute
+    val lastTickStr = if (daemonStatus.lastTickAtMs > 0) {
+        SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date(daemonStatus.lastTickAtMs))
+    } else "--:--"
+
     Column(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 16.dp, vertical = 14.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
+            .padding(horizontal = 20.dp, vertical = 18.dp),
+        verticalArrangement = Arrangement.spacedBy(20.dp),
     ) {
-        Text(
-            text = "定时采样与守护",
-            style = MaterialTheme.typography.headlineSmall,
-            fontWeight = FontWeight.Bold,
-            color = KeeperColors.TextPrimary,
-        )
-
-        // Hero Daemon Console
-        val activeColor = if (daemonStatus.running) KeeperColors.Emerald else KeeperColors.TextMuted
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(16.dp))
-                .background(KeeperColors.Surface)
-                .border(1.dp, if (daemonStatus.running) KeeperColors.Emerald.copy(alpha = 0.35f) else KeeperColors.Border, RoundedCornerShape(16.dp))
-                .padding(18.dp),
-        ) {
-            Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(38.dp)
-                                .clip(CircleShape)
-                                .background(activeColor.copy(alpha = 0.14f)),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(Icons.Rounded.CameraAlt, contentDescription = null, tint = activeColor, modifier = Modifier.size(20.dp))
-                        }
-                        Column {
-                            Text(
-                                text = if (daemonStatus.running) "常驻采样运行中" else "常驻采样已停止",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                            Text(
-                                text = "每 60 秒执行活动采集、遥测与 Shizuku 截屏",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = KeeperColors.TextMuted,
-                            )
-                        }
-                    }
-                }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    DaemonMetricCell("运行轮次", "${daemonStatus.tickCount}")
-                    DaemonMetricCell("定时截屏", "${daemonStatus.capturedCount} 张")
-                    val tStr = if (daemonStatus.lastTickAtMs > 0) {
-                        SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date(daemonStatus.lastTickAtMs))
-                    } else "--:--"
-                    DaemonMetricCell("上次采样", tStr)
-                }
-
-                HorizontalDivider(color = KeeperColors.Border)
-
+        // Editorial Header
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(
+                text = "守护与同步",
+                style = MaterialTheme.typography.headlineSmall,
+                color = KeeperColors.TextPrimary,
+            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(6.dp)
+                        .clip(CircleShape)
+                        .background(if (daemonStatus.running) KeeperColors.Primary else KeeperColors.TextMuted),
+                )
                 Text(
-                    text = "最近截屏：${daemonStatus.lastCaptureDetail}",
-                    style = MaterialTheme.typography.bodySmall,
+                    text = "${if (daemonStatus.running) "60s 守护运行中" else "守护已停止"} · ${activeRoute?.name ?: "等待探测链路"}",
+                    style = MaterialTheme.typography.labelMedium,
                     color = KeeperColors.TextSecondary,
                 )
-                if (daemonStatus.lastError.isNotBlank()) {
+            }
+        }
+
+        // 1. Daemon Control Sheet
+        PaperSurface {
+            Column(
+                modifier = Modifier.padding(20.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    GuardStatCell("运行轮次", "${daemonStatus.tickCount}")
+                    GuardStatCell("定时截屏", "${daemonStatus.capturedCount} 张")
+                    GuardStatCell("上次采样", lastTickStr)
+                }
+
+                HorizontalDivider(thickness = 0.5.dp, color = KeeperColors.BorderSubtle)
+
+                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                     Text(
-                        text = "异常：${daemonStatus.lastError}",
+                        text = "最近截屏：${daemonStatus.lastCaptureDetail}",
                         style = MaterialTheme.typography.bodySmall,
-                        color = KeeperColors.Rose,
+                        color = KeeperColors.TextSecondary,
                     )
+                    if (syncSummaryText.isNotBlank()) {
+                        Text(
+                            text = syncSummaryText,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = KeeperColors.TextMuted,
+                        )
+                    }
+                    if (daemonStatus.lastError.isNotBlank()) {
+                        Text(
+                            text = "异常：${daemonStatus.lastError}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = KeeperColors.Rose,
+                        )
+                    }
                 }
 
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
                     Button(
                         onClick = { onToggleDaemon(!daemonStatus.running) },
-                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(10.dp),
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = if (daemonStatus.running) KeeperColors.SurfaceElevated else KeeperColors.Indigo,
-                            contentColor = KeeperColors.TextPrimary,
+                            containerColor = if (daemonStatus.running) KeeperColors.SurfaceElevated else KeeperColors.Primary,
+                            contentColor = if (daemonStatus.running) KeeperColors.TextPrimary else Color.White,
                         ),
+                        modifier = Modifier.weight(1f),
                     ) {
                         Icon(
                             imageVector = if (daemonStatus.running) Icons.Rounded.Stop else Icons.Rounded.PlayArrow,
                             contentDescription = null,
-                            modifier = Modifier.size(18.dp),
+                            modifier = Modifier.size(16.dp),
                         )
                         Spacer(Modifier.width(6.dp))
-                        Text(if (daemonStatus.running) "停止守护服务" else "启动 60s 采样")
+                        Text(if (daemonStatus.running) "停止守护" else "启动 60s 采样")
                     }
                     OutlinedButton(
                         onClick = onSyncNow,
                         enabled = !syncing,
+                        shape = RoundedCornerShape(10.dp),
                         modifier = Modifier.weight(1f),
                     ) {
                         Icon(Icons.Rounded.Sync, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text(if (syncing) "采集中…" else "立即采集同步")
+                        Text(if (syncing) "同步中…" else "立即同步")
                     }
                 }
             }
         }
 
-        // Shizuku Readiness Banner
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(14.dp))
-                .background(KeeperColors.Surface)
-                .border(1.dp, KeeperColors.Border, RoundedCornerShape(14.dp))
-                .padding(16.dp),
-        ) {
+        // 2. Local Outbox Queue (flat 4-column readout, tap to inspect gallery)
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            SectionHeading(
+                title = "待同步缓冲队列",
+                trailing = if (pendingAssets.isNotEmpty()) "点此查看 ${pendingAssets.size} 张待传图" else "已全部同步",
+            )
+            PaperSurface(
+                modifier = Modifier.clickable(enabled = pendingAssets.isNotEmpty()) { showGallery = true },
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp, vertical = 16.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    GuardStatCell("事件", "${queueCounts.events}")
+                    GuardStatCell("指标", "${queueCounts.metrics}")
+                    GuardStatCell("实体/报告", "${queueCounts.entities}")
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        GuardStatCell(
+                            label = "媒体",
+                            value = "${queueCounts.assets}",
+                            valueColor = if (pendingAssets.isNotEmpty()) KeeperColors.Primary else KeeperColors.TextPrimary,
+                        )
+                        if (pendingAssets.isNotEmpty()) {
+                            Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = KeeperColors.Primary, modifier = Modifier.size(18.dp))
+                        }
+                    }
+                }
+            }
+        }
+
+        // 3. Multi-Route Failover & Speed Diagnostics (folded cleanly from old Network tab)
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 4.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    modifier = Modifier.weight(1f),
-                ) {
-                    val ok = shizukuRunning && shizukuGranted
-                    Icon(
-                        imageVector = if (ok) Icons.Rounded.CheckCircle else Icons.Rounded.WarningAmber,
-                        contentDescription = null,
-                        tint = if (ok) KeeperColors.Emerald else KeeperColors.Amber,
-                        modifier = Modifier.size(22.dp),
-                    )
-                    Column {
+                Text(
+                    text = "服务端链路与测速",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = KeeperColors.TextSecondary,
+                )
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (routeState.pinnedRouteId != null) {
                         Text(
-                            text = when {
-                                ok -> "Shizuku 静默截屏已就绪"
-                                shizukuRunning -> "等待授予 Shizuku 权限"
-                                else -> "Shizuku 服务未启动"
-                            },
-                            style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = FontWeight.Medium,
+                            text = "恢复自动",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = KeeperColors.Primary,
+                            modifier = Modifier.clickable { onSelectRoute(null) },
+                        )
+                    }
+                    Icon(
+                        imageVector = Icons.Rounded.Refresh,
+                        contentDescription = "重新探测",
+                        tint = if (routeState.probing) KeeperColors.TextMuted else KeeperColors.Primary,
+                        modifier = Modifier
+                            .size(18.dp)
+                            .clickable(enabled = !routeState.probing, onClick = onProbeRoutes),
+                    )
+                }
+            }
+
+            PaperSurface {
+                Column(
+                    modifier = Modifier.padding(18.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = activeRoute?.let {
+                                "${it.name} · ${if (routeState.pinnedRouteId != null) "手动锁定" else "自动优选"}"
+                            } ?: "等待多链路探测",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = if (activeRoute != null) KeeperColors.Primary else KeeperColors.TextPrimary,
                         )
                         Text(
-                            text = "息屏、锁屏与黑名单应用自动跳过，dHash 静止帧去重",
+                            text = serverStatusText.ifBlank { netDiagStatus },
                             style = MaterialTheme.typography.labelSmall,
                             color = KeeperColors.TextMuted,
                         )
                     }
-                }
-                if (shizukuRunning && !shizukuGranted) {
-                    Button(onClick = onRequestShizuku) {
-                        Text("去授权")
-                    }
-                }
-            }
-        }
 
-        // Capture Switches
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(14.dp))
-                .background(KeeperColors.Surface)
-                .border(1.dp, KeeperColors.Border, RoundedCornerShape(14.dp))
-                .padding(horizontal = 16.dp, vertical = 8.dp),
-        ) {
-            Column {
-                ToggleRow(
-                    icon = Icons.Rounded.Security,
-                    title = "每分钟静默截屏采样",
-                    subtitle = "通过 Shizuku 定时抓取亮屏画面并转 WebP 上传",
-                    checked = timedScreenshotEnabled,
-                    onCheckedChange = onToggleTimedScreenshot,
-                )
-                HorizontalDivider(color = KeeperColors.Border)
-                ToggleRow(
-                    icon = Icons.Rounded.Wifi,
-                    title = "仅 Wi-Fi 上传截屏与媒体",
-                    subtitle = "蜂窝网络下暂存本地队列，连入 Wi-Fi 自动补传",
-                    checked = wifiOnlyMedia,
-                    onCheckedChange = onToggleWifiOnly,
-                )
-            }
-        }
-
-        // Compact Visual Outbox Dock (icon pills + tap to open 3-col gallery)
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(14.dp))
-                .background(KeeperColors.Surface)
-                .border(1.dp, KeeperColors.Border, RoundedCornerShape(14.dp))
-                .clickable(enabled = pendingAssets.isNotEmpty()) { showGallery = true }
-                .padding(14.dp),
-        ) {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text("本地缓冲队列", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                     Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
-                        Text(
-                            text = if (pendingAssets.isNotEmpty()) "查看 ${pendingAssets.size} 张" else "已同步",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = if (pendingAssets.isNotEmpty()) KeeperColors.Indigo else KeeperColors.Emerald,
-                            fontWeight = FontWeight.Medium,
+                        GuardStatCell(
+                            "平均延时",
+                            netDiag?.let { String.format(Locale.US, "%.1f ms", it.avgRttMs) } ?: "--",
                         )
-                        if (pendingAssets.isNotEmpty()) {
-                            Icon(
-                                Icons.Rounded.ChevronRight,
-                                contentDescription = null,
-                                tint = KeeperColors.Indigo,
-                                modifier = Modifier.size(16.dp),
-                            )
+                        GuardStatCell(
+                            "下行速率",
+                            netDiag?.downloadBps?.let { formatSpeedCompact(it) } ?: "--",
+                        )
+                        GuardStatCell(
+                            "上行速率",
+                            netDiag?.uploadBps?.let { formatSpeedCompact(it) } ?: "--",
+                        )
+                    }
+
+                    if (routeState.statuses.isNotEmpty()) {
+                        HorizontalDivider(thickness = 0.5.dp, color = KeeperColors.BorderSubtle)
+                        Column {
+                            routeState.statuses.forEachIndexed { idx, st ->
+                                if (idx > 0) HorizontalDivider(thickness = 0.5.dp, color = KeeperColors.BorderSubtle)
+                                FlatRouteRow(
+                                    status = st,
+                                    isActive = routeState.activeRoute?.id == st.candidate.id,
+                                    isPinned = routeState.pinnedRouteId == st.candidate.id,
+                                    onClick = {
+                                        if (routeState.pinnedRouteId == st.candidate.id) onSelectRoute(null)
+                                        else onSelectRoute(st.candidate.id)
+                                    },
+                                )
+                            }
+                        }
+                    }
+
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        OutlinedButton(
+                            onClick = onRunSpeedTest,
+                            enabled = !probingNet,
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.weight(1.2f),
+                        ) {
+                            Icon(Icons.Rounded.Speed, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(if (probingNet) "测速中…" else "全量测速")
+                        }
+                        OutlinedButton(
+                            onClick = onRunPingOnly,
+                            enabled = !probingNet,
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Text("仅测延时")
                         }
                     }
                 }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    QueuePill(Modifier.weight(1f), Icons.Rounded.History, "${queueCounts.events}", "事件", KeeperColors.Indigo)
-                    QueuePill(Modifier.weight(1f), Icons.Rounded.Speed, "${queueCounts.metrics}", "指标", KeeperColors.Cyan)
-                    QueuePill(Modifier.weight(1f), Icons.Rounded.Apps, "${queueCounts.entities}", "图标", KeeperColors.Amber)
-                    QueuePill(Modifier.weight(1f), Icons.Rounded.PhotoLibrary, "${queueCounts.assets}", "媒体", KeeperColors.Emerald)
+            }
+        }
+
+        // 4. Capture Switches & Shizuku Readiness
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            SectionHeading(
+                title = "采集策略",
+                trailing = when {
+                    shizukuRunning && shizukuGranted -> "Shizuku 已就绪"
+                    shizukuRunning -> "Shizuku 待授权"
+                    else -> "Shizuku 未启动"
+                },
+            )
+            PaperSurface {
+                Column(modifier = Modifier.padding(horizontal = 18.dp, vertical = 6.dp)) {
+                    if (shizukuRunning && !shizukuGranted) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 10.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("授予 Shizuku 静默截屏权限", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                                Text("服务已运行，点击一键授权", style = MaterialTheme.typography.labelSmall, color = KeeperColors.TextMuted)
+                            }
+                            Button(onClick = onRequestShizuku, shape = RoundedCornerShape(10.dp)) {
+                                Text("授权")
+                            }
+                        }
+                        HorizontalDivider(thickness = 0.5.dp, color = KeeperColors.BorderSubtle)
+                    }
+                    QuietToggleRow(
+                        title = "每分钟静默截屏采样",
+                        subtitle = "息屏/锁屏/隐私黑名单自动跳过，dHash 去重",
+                        checked = timedScreenshotEnabled,
+                        onCheckedChange = onToggleTimedScreenshot,
+                    )
+                    HorizontalDivider(thickness = 0.5.dp, color = KeeperColors.BorderSubtle)
+                    QuietToggleRow(
+                        title = "仅 Wi-Fi 上传截屏与媒体",
+                        subtitle = "蜂窝网络下暂存本地，连入 Wi-Fi 自动补传",
+                        checked = wifiOnlyMedia,
+                        onCheckedChange = onToggleWifiOnly,
+                    )
                 }
             }
         }
@@ -396,25 +466,96 @@ fun CaptureScreen(
 }
 
 @Composable
-private fun QueuePill(
-    modifier: Modifier,
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    count: String,
+private fun GuardStatCell(
     label: String,
-    accent: Color,
+    value: String,
+    valueColor: Color = KeeperColors.TextPrimary,
 ) {
-    Column(
-        modifier = modifier
-            .clip(RoundedCornerShape(10.dp))
-            .background(KeeperColors.Canvas)
-            .border(1.dp, KeeperColors.Border, RoundedCornerShape(10.dp))
-            .padding(vertical = 8.dp, horizontal = 6.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(2.dp),
-    ) {
-        Icon(icon, contentDescription = null, tint = accent, modifier = Modifier.size(16.dp))
-        Text(count, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = KeeperColors.TextPrimary)
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
         Text(label, style = MaterialTheme.typography.labelSmall, color = KeeperColors.TextMuted)
+        Text(value, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = valueColor)
+    }
+}
+
+@Composable
+private fun FlatRouteRow(
+    status: RouteProbeStatus,
+    isActive: Boolean,
+    isPinned: Boolean,
+    onClick: () -> Unit,
+) {
+    val dotColor = when {
+        status.reachable && status.mode == "relay" -> KeeperColors.Amber
+        status.reachable -> KeeperColors.Primary
+        else -> KeeperColors.Border
+    }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .size(7.dp)
+                .clip(CircleShape)
+                .background(dotColor),
+        )
+        Column(modifier = Modifier.weight(1f)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                Text(
+                    text = status.candidate.name,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Normal,
+                    color = if (isActive) KeeperColors.Primary else KeeperColors.TextPrimary,
+                )
+                if (isPinned) {
+                    Icon(Icons.Rounded.Lock, contentDescription = "已锁定", tint = KeeperColors.Amber, modifier = Modifier.size(13.dp))
+                }
+            }
+            Text(status.candidate.subtitle, style = MaterialTheme.typography.labelSmall, color = KeeperColors.TextMuted)
+        }
+        Text(
+            text = when {
+                status.reachable && status.rttMs != null -> "${status.rttMs} ms"
+                status.reachable -> "在线"
+                else -> status.error.ifBlank { "离线" }
+            },
+            style = MaterialTheme.typography.labelMedium,
+            color = if (status.reachable) dotColor else KeeperColors.TextMuted,
+        )
+    }
+}
+
+@Composable
+private fun QuietToggleRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+            Text(subtitle, style = MaterialTheme.typography.labelSmall, color = KeeperColors.TextMuted)
+        }
+        Switch(checked = checked, onCheckedChange = onCheckedChange)
+    }
+}
+
+private fun formatSpeedCompact(bps: Double): String {
+    return if (bps >= 1024.0 * 1024.0) {
+        String.format(Locale.US, "%.1f MB/s", bps / (1024.0 * 1024.0))
+    } else {
+        String.format(Locale.US, "%.0f KB/s", bps / 1024.0)
     }
 }
 
@@ -446,7 +587,6 @@ private fun PendingMediaGalleryDialog(
                 Text(
                     text = "待上传媒体 (${assets.size})",
                     style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold,
                     color = KeeperColors.TextPrimary,
                 )
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -454,7 +594,7 @@ private fun PendingMediaGalleryDialog(
                         Icon(
                             Icons.Rounded.CloudUpload,
                             contentDescription = "立即上传",
-                            tint = if (syncing) KeeperColors.TextMuted else KeeperColors.Emerald,
+                            tint = if (syncing) KeeperColors.TextMuted else KeeperColors.Primary,
                         )
                     }
                     IconButton(onClick = onDismiss) {
@@ -506,7 +646,6 @@ private fun PendingAssetGridTile(
             .aspectRatio(0.66f)
             .clip(RoundedCornerShape(10.dp))
             .background(KeeperColors.Surface)
-            .border(1.dp, KeeperColors.Border, RoundedCornerShape(10.dp))
             .clickable(onClick = onClick),
     ) {
         if (bmp != null) {
@@ -573,11 +712,7 @@ private fun PendingAssetPreviewDialog(
                         .padding(vertical = 52.dp),
                 )
             } else {
-                Text(
-                    text = "文件不存在",
-                    color = Color.White,
-                    modifier = Modifier.align(Alignment.Center),
-                )
+                Text("文件不存在", color = Color.White, modifier = Modifier.align(Alignment.Center))
             }
             Row(
                 modifier = Modifier
@@ -586,12 +721,7 @@ private fun PendingAssetPreviewDialog(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(
-                    text = "${index + 1}/$total · $timeStr",
-                    color = Color.White,
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.Medium,
-                )
+                Text("${index + 1}/$total · $timeStr", color = Color.White, style = MaterialTheme.typography.titleSmall)
                 Row {
                     IconButton(onClick = onDelete) {
                         Icon(Icons.Rounded.DeleteOutline, contentDescription = "删除", tint = KeeperColors.Rose)
@@ -635,11 +765,8 @@ private fun PendingAssetPreviewDialog(
 private fun openUriInputStream(context: Context, rawUri: String): InputStream? {
     return runCatching {
         val u = Uri.parse(rawUri)
-        if (u.scheme == "file" && u.path != null) {
-            File(u.path!!).inputStream()
-        } else {
-            context.contentResolver.openInputStream(u)
-        }
+        if (u.scheme == "file" && u.path != null) File(u.path!!).inputStream()
+        else context.contentResolver.openInputStream(u)
     }.getOrNull()
 }
 
@@ -649,43 +776,8 @@ private fun decodeSampledBitmap(context: Context, rawUri: String, maxDim: Int): 
         openUriInputStream(context, rawUri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
         var sample = 1
         val maxSide = maxOf(bounds.outWidth, bounds.outHeight)
-        while (maxSide > 0 && (maxSide / sample) > maxDim) {
-            sample *= 2
-        }
+        while (maxSide > 0 && (maxSide / sample) > maxDim) sample *= 2
         val opts = BitmapFactory.Options().apply { inSampleSize = sample }
         openUriInputStream(context, rawUri)?.use { BitmapFactory.decodeStream(it, null, opts) }
     }.getOrNull()
-}
-
-@Composable
-private fun DaemonMetricCell(label: String, value: String) {
-    Column {
-        Text(label, style = MaterialTheme.typography.labelSmall, color = KeeperColors.TextMuted)
-        Spacer(Modifier.height(2.dp))
-        Text(value, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, color = KeeperColors.TextPrimary)
-    }
-}
-
-@Composable
-private fun ToggleRow(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    title: String,
-    subtitle: String,
-    checked: Boolean,
-    onCheckedChange: (Boolean) -> Unit,
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        Icon(icon, contentDescription = null, tint = KeeperColors.TextSecondary, modifier = Modifier.size(20.dp))
-        Column(modifier = Modifier.weight(1f)) {
-            Text(title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
-            Text(subtitle, style = MaterialTheme.typography.labelSmall, color = KeeperColors.TextMuted)
-        }
-        Switch(checked = checked, onCheckedChange = onCheckedChange)
-    }
 }

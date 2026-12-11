@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Warm Alabaster Paper canvas -->
+    <path
+        android:fillColor="#F6F5F1"
+        android:pathData="M0,0h108v108h-108z" />
+    <!-- Subtle Braun/Rams precision outer dial ring -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#E3DFD5"
+        android:strokeWidth="0.9"
+        android:pathData="M54,16 A38,38 0 1,0 54,92 A38,38 0 1,0 54,16 Z" />
+    <!-- Quiet 12/3/6/9 everyday keeper dial ticks -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#C8C2B6"
+        android:strokeWidth="1.2"
+        android:strokeLineCap="round"
+        android:pathData="M54,18.5 L54,21.5 M89.5,54 L86.5,54 M54,89.5 L54,86.5 M18.5,54 L21.5,54" />
+</vector>

@@ -21,21 +21,27 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.ui.unit.dp
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.BluetoothSearching
-import androidx.compose.material.icons.rounded.CameraAlt
 import androidx.compose.material.icons.rounded.Dashboard
-import androidx.compose.material.icons.rounded.Hub
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.ui.graphics.toArgb
+import androidx.core.view.WindowCompat
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -82,7 +88,6 @@ import com.mekcraft.everydaykeeper.data.remote.RouteManager
 import java.io.File
 import com.mekcraft.everydaykeeper.ui.screens.CaptureScreen
 import com.mekcraft.everydaykeeper.ui.screens.LockAnalysisScreen
-import com.mekcraft.everydaykeeper.ui.screens.NetworkScreen
 import com.mekcraft.everydaykeeper.ui.screens.QueueCounts
 import com.mekcraft.everydaykeeper.ui.screens.SettingsScreen
 import com.mekcraft.everydaykeeper.ui.screens.TodayAppStat
@@ -110,6 +115,13 @@ import java.util.Locale
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        @Suppress("DEPRECATION")
+        window.statusBarColor = KeeperColors.Canvas.toArgb()
+        @Suppress("DEPRECATION")
+        window.navigationBarColor = KeeperColors.Surface.toArgb()
+        val insets = WindowCompat.getInsetsController(window, window.decorView)
+        insets.isAppearanceLightStatusBars = true
+        insets.isAppearanceLightNavigationBars = true
         setContent {
             KeeperTheme {
                 KeeperMainScaffold()
@@ -352,9 +364,9 @@ private fun KeeperMainScaffold() {
         }
     }
 
-    // Auto-start BLE nearby lock detection when entering the Lock tab with saved keys
+    // Auto-start BLE nearby lock detection when entering the Door Lock tab (index 1) with saved keys
     LaunchedEffect(selectedTab, bleGranted, savedLockKeys.size) {
-        if (selectedTab == 2 && bleGranted && savedLockKeys.isNotEmpty() && !bleScanState.scanning && unlockingKeyId == null) {
+        if (selectedTab == 1 && bleGranted && savedLockKeys.isNotEmpty() && !bleScanState.scanning && unlockingKeyId == null) {
             bluetoothEnabled = BleLockScanner.isBluetoothEnabled(context)
             if (bluetoothEnabled) {
                 BleLockScanner.startScan(context)
@@ -365,9 +377,8 @@ private fun KeeperMainScaffold() {
     val destinations = remember {
         listOf(
             NavDestination("今日", Icons.Rounded.Dashboard),
-            NavDestination("采样", Icons.Rounded.CameraAlt),
-            NavDestination("门锁", Icons.AutoMirrored.Rounded.BluetoothSearching),
-            NavDestination("链路", Icons.Rounded.Hub),
+            NavDestination("门锁", Icons.Rounded.Lock),
+            NavDestination("守护", Icons.Rounded.Shield),
             NavDestination("设置", Icons.Rounded.Settings),
         )
     }
@@ -375,24 +386,28 @@ private fun KeeperMainScaffold() {
     Scaffold(
         containerColor = KeeperColors.Canvas,
         bottomBar = {
-            NavigationBar(
-                containerColor = KeeperColors.Surface,
-                contentColor = KeeperColors.TextPrimary,
-            ) {
-                destinations.forEachIndexed { idx, dest ->
-                    NavigationBarItem(
-                        selected = selectedTab == idx,
-                        onClick = { selectedTab = idx },
-                        icon = { Icon(dest.icon, contentDescription = dest.label) },
-                        label = { Text(dest.label) },
-                        colors = NavigationBarItemDefaults.colors(
-                            selectedIconColor = KeeperColors.Indigo,
-                            selectedTextColor = KeeperColors.Indigo,
-                            indicatorColor = KeeperColors.Indigo.copy(alpha = 0.16f),
-                            unselectedIconColor = KeeperColors.TextMuted,
-                            unselectedTextColor = KeeperColors.TextMuted,
-                        ),
-                    )
+            Column(modifier = Modifier.fillMaxWidth().background(KeeperColors.Surface)) {
+                HorizontalDivider(thickness = 0.5.dp, color = KeeperColors.Border)
+                NavigationBar(
+                    containerColor = KeeperColors.Surface,
+                    contentColor = KeeperColors.TextPrimary,
+                    tonalElevation = 0.dp,
+                ) {
+                    destinations.forEachIndexed { idx, dest ->
+                        NavigationBarItem(
+                            selected = selectedTab == idx,
+                            onClick = { selectedTab = idx },
+                            icon = { Icon(dest.icon, contentDescription = dest.label) },
+                            label = { Text(dest.label) },
+                            colors = NavigationBarItemDefaults.colors(
+                                selectedIconColor = KeeperColors.Primary,
+                                selectedTextColor = KeeperColors.Primary,
+                                indicatorColor = KeeperColors.PrimarySoft,
+                                unselectedIconColor = KeeperColors.TextMuted,
+                                unselectedTextColor = KeeperColors.TextMuted,
+                            ),
+                        )
+                    }
                 }
             }
         },
@@ -413,73 +428,10 @@ private fun KeeperMainScaffold() {
                             if (authToken.isNotBlank()) runNetDiag(measureBandwidth = false)
                         }
                     },
-                    onJumpNetwork = { selectedTab = 3 },
+                    onJumpNetwork = { selectedTab = 2 },
                 )
 
-                1 -> CaptureScreen(
-                    daemonStatus = daemonStatus,
-                    timedScreenshotEnabled = timedScreenshotEnabled,
-                    wifiOnlyMedia = wifiOnlyMedia,
-                    shizukuRunning = shizukuRunning,
-                    shizukuGranted = shizukuGranted,
-                    queueCounts = queueCounts,
-                    pendingAssets = pendingAssets,
-                    syncSummaryText = syncSummaryText,
-                    syncing = syncing,
-                    onToggleDaemon = { enable ->
-                        daemonEnabled = enable
-                        settingsStore.save(currentSettings())
-                        if (enable) KeeperDaemonService.start(context) else KeeperDaemonService.stop(context)
-                    },
-                    onToggleTimedScreenshot = { enabled ->
-                        timedScreenshotEnabled = enabled
-                        settingsStore.save(currentSettings())
-                    },
-                    onToggleWifiOnly = { enabled ->
-                        wifiOnlyMedia = enabled
-                        settingsStore.save(currentSettings())
-                    },
-                    onRequestShizuku = { runCatching { Shizuku.requestPermission(1001) } },
-                    onSyncNow = {
-                        if (!syncing) {
-                            settingsStore.save(currentSettings())
-                            scope.launch {
-                                syncing = true
-                                syncSummaryText = "正在执行本轮采集与上传…"
-                                try {
-                                    val r = SyncWorker.runOnce(context, captureTimedScreenshot = timedScreenshotEnabled)
-                                    syncSummaryText = buildString {
-                                        append("采集：事件 ${r.eventsCollected} · 图标 ${r.iconsCollected} · 指标 ${r.metricsCollected} · 截屏 ${r.screenshotsScanned}")
-                                        r.timedCapture?.let { append("\n定时截屏：${it.detail}") }
-                                        append("\n已同步：事件 ${r.eventsSynced} · 指标 ${r.metricsSynced} · 实体 ${r.entitiesSynced} · 媒体 ${r.assetsSynced}(秒传 ${r.assetsDeduped})")
-                                        if (r.errors.isNotEmpty()) append("\n错误：${r.errors.joinToString("; ")}")
-                                    }
-                                    refreshDashboardState()
-                                } finally {
-                                    syncing = false
-                                }
-                            }
-                        }
-                    },
-                    onDeletePendingAsset = { asset ->
-                        scope.launch {
-                            withContext(Dispatchers.IO) {
-                                app.database.dao().deleteAssetById(asset.id)
-                                runCatching {
-                                    val u = Uri.parse(asset.contentUri)
-                                    val shotsDir = File(context.filesDir, TimedScreenshotCollector.SHOT_DIR_NAME).canonicalPath
-                                    if (u.scheme == "file" && u.path != null) {
-                                        val f = File(u.path!!)
-                                        if (f.canonicalPath.startsWith(shotsDir)) f.delete()
-                                    }
-                                }
-                            }
-                            refreshDashboardState()
-                        }
-                    },
-                )
-
-                2 -> LockAnalysisScreen(
+                1 -> LockAnalysisScreen(
                     blePermGranted = bleGranted,
                     bluetoothEnabled = bluetoothEnabled,
                     shizukuReady = shizukuRunning && shizukuGranted,
@@ -764,13 +716,72 @@ private fun KeeperMainScaffold() {
                     },
                 )
 
-                3 -> NetworkScreen(
-                    deviceName = deviceName,
+                2 -> CaptureScreen(
+                    daemonStatus = daemonStatus,
+                    timedScreenshotEnabled = timedScreenshotEnabled,
+                    wifiOnlyMedia = wifiOnlyMedia,
+                    shizukuRunning = shizukuRunning,
+                    shizukuGranted = shizukuGranted,
+                    queueCounts = queueCounts,
+                    pendingAssets = pendingAssets,
+                    syncSummaryText = syncSummaryText,
+                    syncing = syncing,
                     serverStatusText = serverStatusText,
                     routeState = routeState,
                     netDiag = netDiag,
                     netDiagStatus = netDiagStatus,
-                    probing = probingNet,
+                    probingNet = probingNet,
+                    onToggleDaemon = { enable ->
+                        daemonEnabled = enable
+                        settingsStore.save(currentSettings())
+                        if (enable) KeeperDaemonService.start(context) else KeeperDaemonService.stop(context)
+                    },
+                    onToggleTimedScreenshot = { enabled ->
+                        timedScreenshotEnabled = enabled
+                        settingsStore.save(currentSettings())
+                    },
+                    onToggleWifiOnly = { enabled ->
+                        wifiOnlyMedia = enabled
+                        settingsStore.save(currentSettings())
+                    },
+                    onRequestShizuku = { runCatching { Shizuku.requestPermission(1001) } },
+                    onSyncNow = {
+                        if (!syncing) {
+                            settingsStore.save(currentSettings())
+                            scope.launch {
+                                syncing = true
+                                syncSummaryText = "正在执行本轮采集与上传…"
+                                try {
+                                    val r = SyncWorker.runOnce(context, captureTimedScreenshot = timedScreenshotEnabled)
+                                    syncSummaryText = buildString {
+                                        append("采集：事件 ${r.eventsCollected} · 图标 ${r.iconsCollected} · 指标 ${r.metricsCollected} · 截屏 ${r.screenshotsScanned}")
+                                        r.timedCapture?.let { append("\n定时截屏：${it.detail}") }
+                                        append("\n已同步：事件 ${r.eventsSynced} · 指标 ${r.metricsSynced} · 实体 ${r.entitiesSynced} · 媒体 ${r.assetsSynced}(秒传 ${r.assetsDeduped})")
+                                        if (r.errors.isNotEmpty()) append("\n错误：${r.errors.joinToString("; ")}")
+                                    }
+                                    refreshDashboardState()
+                                } finally {
+                                    syncing = false
+                                }
+                            }
+                        }
+                    },
+                    onDeletePendingAsset = { asset ->
+                        scope.launch {
+                            withContext(Dispatchers.IO) {
+                                app.database.dao().deleteAssetById(asset.id)
+                                runCatching {
+                                    val u = Uri.parse(asset.contentUri)
+                                    val shotsDir = File(context.filesDir, TimedScreenshotCollector.SHOT_DIR_NAME).canonicalPath
+                                    if (u.scheme == "file" && u.path != null) {
+                                        val f = File(u.path!!)
+                                        if (f.canonicalPath.startsWith(shotsDir)) f.delete()
+                                    }
+                                }
+                            }
+                            refreshDashboardState()
+                        }
+                    },
                     onProbeRoutes = {
                         scope.launch {
                             RouteManager.probeAll(context, currentSettings(), force = true)
@@ -802,7 +813,7 @@ private fun KeeperMainScaffold() {
                     },
                 )
 
-                4 -> SettingsScreen(
+                3 -> SettingsScreen(
                     baseUrl = baseUrl,
                     authToken = authToken,
                     deviceId = deviceId,

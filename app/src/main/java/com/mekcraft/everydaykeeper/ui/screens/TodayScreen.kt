@@ -5,7 +5,6 @@ import android.util.Base64
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -27,15 +26,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.BatteryChargingFull
-import androidx.compose.material.icons.rounded.BatteryStd
-import androidx.compose.material.icons.rounded.Bolt
-import androidx.compose.material.icons.rounded.CloudQueue
 import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.Schedule
-import androidx.compose.material.icons.rounded.Smartphone
-import androidx.compose.material.icons.rounded.Timeline
-import androidx.compose.material.icons.rounded.TouchApp
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -55,6 +46,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -62,10 +54,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.mekcraft.everydaykeeper.core.category.AppCategory
 import com.mekcraft.everydaykeeper.core.model.NetworkDiagnosticResult
-import com.mekcraft.everydaykeeper.ui.components.CategoryDonutChart
 import com.mekcraft.everydaykeeper.ui.components.DonutSlice
 import com.mekcraft.everydaykeeper.ui.components.HourlyActivityBars
+import com.mekcraft.everydaykeeper.ui.components.PaperSurface
 import com.mekcraft.everydaykeeper.ui.components.ProportionalBar
+import com.mekcraft.everydaykeeper.ui.components.SectionHeading
+import com.mekcraft.everydaykeeper.ui.components.StackedCategoryBar
 import com.mekcraft.everydaykeeper.ui.theme.KeeperColors
 import com.mekcraft.everydaykeeper.worker.DaemonRuntimeStatus
 import java.text.SimpleDateFormat
@@ -119,48 +113,50 @@ fun TodayScreen(
     onRefresh: () -> Unit,
     onJumpNetwork: () -> Unit,
 ) {
+    val dateLabel = remember(model.nowMs) {
+        SimpleDateFormat("M月d日 EEEE", Locale.CHINA).format(Date(model.nowMs))
+    }
+    val tsMode = netDiag?.tailscale?.mode
+    val linkLabel = when (tsMode) {
+        "direct" -> "直连"
+        "relay" -> "中转 ${netDiag.tailscale.relay.uppercase()}"
+        else -> "待测链路"
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 16.dp, vertical = 14.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
+            .padding(horizontal = 20.dp, vertical = 18.dp),
+        verticalArrangement = Arrangement.spacedBy(20.dp),
     ) {
-        // Compact Editorial Header + Live Status Pill
+        // Editorial Header (zero floating pill soup)
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
+            verticalAlignment = Alignment.Top,
         ) {
-            Column {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(
-                    text = "今日洞察",
+                    text = "今日",
                     style = MaterialTheme.typography.headlineSmall,
-                    fontWeight = FontWeight.Bold,
                     color = KeeperColors.TextPrimary,
                 )
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.padding(top = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.clickable(onClick = onJumpNetwork),
                 ) {
-                    StatusMicroBadge(
-                        text = if (daemonStatus.running) "60s 采集中" else "采集已停",
-                        color = if (daemonStatus.running) KeeperColors.Emerald else KeeperColors.TextMuted,
+                    Box(
+                        modifier = Modifier
+                            .size(6.dp)
+                            .clip(CircleShape)
+                            .background(if (daemonStatus.running) KeeperColors.Primary else KeeperColors.TextMuted),
                     )
-                    val tsMode = netDiag?.tailscale?.mode
-                    StatusMicroBadge(
-                        text = when (tsMode) {
-                            "direct" -> "Tailscale 直连"
-                            "relay" -> "DERP ${netDiag.tailscale.relay.uppercase()}"
-                            else -> "待测链路"
-                        },
-                        color = when (tsMode) {
-                            "direct" -> KeeperColors.Emerald
-                            "relay" -> KeeperColors.Amber
-                            else -> KeeperColors.TextMuted
-                        },
-                        icon = if (tsMode == "direct") Icons.Rounded.Bolt else Icons.Rounded.CloudQueue,
+                    Text(
+                        text = "$dateLabel · ${if (daemonStatus.running) "60s 采集中" else "采集已暂停"} · $linkLabel",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = KeeperColors.TextSecondary,
                     )
                 }
             }
@@ -169,156 +165,131 @@ fun TodayScreen(
             }
         }
 
-        // Hero Editorial Screen Time + Donut Split
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(16.dp))
-                .background(KeeperColors.Surface)
-                .border(1.dp, KeeperColors.Border, RoundedCornerShape(16.dp))
-                .padding(18.dp),
-        ) {
-            Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "今日亮屏使用",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = KeeperColors.TextMuted,
-                        )
-                        Text(
-                            text = formatDurationCompact(model.totalActiveMs),
-                            fontSize = 32.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = KeeperColors.TextPrimary,
-                        )
-                        Spacer(Modifier.height(10.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                            MiniStat(
-                                icon = Icons.Rounded.TouchApp,
-                                label = "唤醒",
-                                value = "${model.pickupsCount} 次",
-                            )
-                            MiniStat(
-                                icon = Icons.Rounded.Smartphone,
-                                label = "应用",
-                                value = "${model.appCount} 个",
-                            )
-                            MiniStat(
-                                icon = if (model.batteryCharging) Icons.Rounded.BatteryChargingFull else Icons.Rounded.BatteryStd,
-                                label = "电量",
-                                value = model.batteryPct?.let { "$it%" } ?: "--",
-                            )
-                        }
-                    }
-
-                    Spacer(Modifier.width(12.dp))
-
-                    CategoryDonutChart(
-                        slices = model.categories.map {
-                            DonutSlice(it.category.label, it.durationMs.toFloat(), Color(it.category.colorHex))
-                        },
-                        centerValue = if (model.categories.isNotEmpty()) "${model.categories.first().sharePct.toInt()}%" else "--",
-                        centerLabel = model.categories.firstOrNull()?.category?.label ?: "暂无数据",
-                        size = 118.dp,
-                        strokeWidth = 14.dp,
+        // Hero Screen Time Sheet (typographic focus + stacked bar)
+        PaperSurface {
+            Column(
+                modifier = Modifier.padding(20.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp),
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = "亮屏使用时长",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = KeeperColors.TextMuted,
+                    )
+                    Text(
+                        text = formatDurationCompact(model.totalActiveMs),
+                        fontSize = 38.sp,
+                        lineHeight = 44.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        letterSpacing = (-1.0).sp,
+                        color = KeeperColors.TextPrimary,
+                        style = MaterialTheme.typography.headlineSmall.copy(fontFeatureSettings = "tnum"),
                     )
                 }
 
                 if (model.categories.isNotEmpty()) {
-                    HorizontalDivider(color = KeeperColors.Border)
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        model.categories.take(3).forEach { cat ->
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(5.dp),
-                                modifier = Modifier.weight(1f),
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(8.dp)
-                                        .clip(CircleShape)
-                                        .background(Color(cat.category.colorHex)),
-                                )
-                                Column {
-                                    Text(
-                                        text = cat.category.label,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = KeeperColors.TextSecondary,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        StackedCategoryBar(
+                            slices = model.categories.map {
+                                DonutSlice(it.category.label, it.durationMs.toFloat(), Color(it.category.colorHex))
+                            },
+                            height = 8.dp,
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            model.categories.take(3).forEach { cat ->
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(7.dp)
+                                            .clip(CircleShape)
+                                            .background(Color(cat.category.colorHex)),
                                     )
-                                    Text(
-                                        text = formatDurationCompact(cat.durationMs),
-                                        style = MaterialTheme.typography.labelMedium,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = KeeperColors.TextPrimary,
-                                    )
+                                    Column {
+                                        Text(
+                                            text = cat.category.label,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = KeeperColors.TextMuted,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        Text(
+                                            text = "${formatDurationCompact(cat.durationMs)} · ${cat.sharePct.toInt()}%",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = KeeperColors.TextPrimary,
+                                            maxLines = 1,
+                                        )
+                                    }
                                 }
                             }
                         }
                     }
                 }
-            }
-        }
 
-        // Interactive Visual Timeline (Multi-Track Scrubbing + Vertical Feed)
-        DailyTimelineCard(
-            blocks = model.timelineBlocks,
-            dayStartMs = model.dayStartMs,
-            nowMs = model.nowMs,
-        )
+                HorizontalDivider(thickness = 0.5.dp, color = KeeperColors.Border)
 
-        // 24-Hour Rhythm Bar Panel
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(16.dp))
-                .background(KeeperColors.Surface)
-                .border(1.dp, KeeperColors.Border, RoundedCornerShape(16.dp))
-                .padding(16.dp),
-        ) {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    Icon(Icons.Rounded.Schedule, contentDescription = null, modifier = Modifier.size(16.dp), tint = KeeperColors.Emerald)
-                    Text("24 小时活跃节律", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                    EditorialMetricCell("亮屏唤醒", "${model.pickupsCount} 次")
+                    EditorialMetricCell("使用应用", "${model.appCount} 个")
+                    EditorialMetricCell(
+                        label = if (model.batteryCharging) "电量（充电中）" else "当前电量",
+                        value = model.batteryPct?.let { "$it%" } ?: "--",
+                    )
                 }
-                HourlyActivityBars(hourlyMs = model.hourlyMs, barColor = KeeperColors.Emerald)
             }
         }
 
-        // Clean Hairline Top Apps Directory
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(16.dp))
-                .background(KeeperColors.Surface)
-                .border(1.dp, KeeperColors.Border, RoundedCornerShape(16.dp))
-                .padding(16.dp),
-        ) {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("今日常用应用", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                if (model.topApps.isEmpty()) {
-                    Text(
-                        "今日暂无本地记录，请确保已授予使用情况访问权限并同步。",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = KeeperColors.TextMuted,
-                    )
-                } else {
-                    val maxDur = model.topApps.first().durationMs.coerceAtLeast(1L)
-                    model.topApps.take(10).forEachIndexed { idx, app ->
-                        if (idx > 0) HorizontalDivider(color = KeeperColors.Border.copy(alpha = 0.6f))
-                        AppStatRow(app = app, fraction = app.durationMs.toFloat() / maxDur.toFloat())
+        // Interactive Timeline Section
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            DailyTimelineSection(
+                blocks = model.timelineBlocks,
+                dayStartMs = model.dayStartMs,
+                nowMs = model.nowMs,
+            )
+        }
+
+        // 24-Hour Rhythm
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            SectionHeading(title = "24 小时活跃节律", trailing = "按小时聚合")
+            PaperSurface {
+                Box(modifier = Modifier.padding(18.dp)) {
+                    HourlyActivityBars(hourlyMs = model.hourlyMs, barColor = KeeperColors.Primary)
+                }
+            }
+        }
+
+        // Top Apps Hairline Directory
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            SectionHeading(
+                title = "常用应用",
+                trailing = if (model.topApps.isNotEmpty()) "前 ${minOf(model.topApps.size, 10)} 项" else null,
+            )
+            PaperSurface {
+                Column(modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp)) {
+                    if (model.topApps.isEmpty()) {
+                        Text(
+                            text = "今日暂无本地使用记录，请确认已开启「使用情况访问」权限。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = KeeperColors.TextMuted,
+                            modifier = Modifier.padding(vertical = 8.dp),
+                        )
+                    } else {
+                        val maxDur = model.topApps.first().durationMs.coerceAtLeast(1L)
+                        model.topApps.take(10).forEachIndexed { idx, app ->
+                            if (idx > 0) HorizontalDivider(thickness = 0.5.dp, color = KeeperColors.BorderSubtle)
+                            AppStatRow(app = app, fraction = app.durationMs.toFloat() / maxDur.toFloat())
+                        }
                     }
                 }
             }
@@ -327,7 +298,15 @@ fun TodayScreen(
 }
 
 @Composable
-private fun DailyTimelineCard(
+private fun EditorialMetricCell(label: String, value: String) {
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Text(label, style = MaterialTheme.typography.labelSmall, color = KeeperColors.TextMuted)
+        Text(value, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = KeeperColors.TextPrimary)
+    }
+}
+
+@Composable
+private fun DailyTimelineSection(
     blocks: List<TodayTimelineBlock>,
     dayStartMs: Long,
     nowMs: Long,
@@ -358,54 +337,49 @@ private fun DailyTimelineCard(
             ?: activeBlocks.minByOrNull { kotlin.math.abs(((it.startAt + it.endAt) / 2L) - selectedTs) }
     }
 
-    Box(
+    Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
-            .background(KeeperColors.Surface)
-            .border(1.dp, KeeperColors.Border, RoundedCornerShape(16.dp))
-            .padding(16.dp),
+            .padding(horizontal = 4.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Icon(Icons.Rounded.Timeline, contentDescription = null, modifier = Modifier.size(17.dp), tint = KeeperColors.Indigo)
-                    Text("今日活动时间轴", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                }
-                Row(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(KeeperColors.SurfaceElevated)
-                        .padding(2.dp),
-                    horizontalArrangement = Arrangement.spacedBy(2.dp),
-                ) {
-                    TimelineToggleChip("聚焦活跃", zoomFit) { zoomFit = true }
-                    TimelineToggleChip("全天 24h", !zoomFit) { zoomFit = false }
-                }
-            }
+        Text(
+            text = "活动时间轴",
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.SemiBold,
+            color = KeeperColors.TextSecondary,
+        )
+        Row(
+            modifier = Modifier
+                .clip(RoundedCornerShape(8.dp))
+                .background(KeeperColors.SurfaceElevated)
+                .padding(2.dp),
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            TimelineToggleChip("聚焦活跃", zoomFit) { zoomFit = true }
+            TimelineToggleChip("全天 24h", !zoomFit) { zoomFit = false }
+        }
+    }
 
+    PaperSurface {
+        Column(
+            modifier = Modifier.padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
             if (activeBlocks.isEmpty()) {
                 Text(
-                    "暂无可视化时间轴片段，请确保已授予 UsageStats 权限。",
+                    "暂无可视化时间轴片段，请确保已授予使用情况访问权限。",
                     style = MaterialTheme.typography.bodySmall,
                     color = KeeperColors.TextMuted,
                 )
             } else {
-                // Interactive Horizontal Scrubbing Multi-Track Canvas
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(10.dp))
                             .background(KeeperColors.Canvas)
-                            .border(1.dp, KeeperColors.Border, RoundedCornerShape(10.dp))
                             .padding(horizontal = 10.dp, vertical = 10.dp)
                             .pointerInput(viewStart, spanMs) {
                                 detectTapGestures { offset ->
@@ -422,29 +396,27 @@ private fun DailyTimelineCard(
                         Canvas(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(46.dp),
+                                .height(42.dp),
                         ) {
                             val w = size.width
                             val appLaneTop = 4.dp.toPx()
-                            val appLaneH = 22.dp.toPx()
-                            val stateLaneTop = 32.dp.toPx()
-                            val stateLaneH = 7.dp.toPx()
+                            val appLaneH = 20.dp.toPx()
+                            val stateLaneTop = 30.dp.toPx()
+                            val stateLaneH = 6.dp.toPx()
 
-                            // Base lane backgrounds
                             drawRoundRect(
                                 color = KeeperColors.SurfaceElevated,
                                 topLeft = Offset(0f, appLaneTop),
                                 size = Size(w, appLaneH),
-                                cornerRadius = CornerRadius(5.dp.toPx(), 5.dp.toPx()),
+                                cornerRadius = CornerRadius(4.dp.toPx(), 4.dp.toPx()),
                             )
                             drawRoundRect(
-                                color = KeeperColors.Border.copy(alpha = 0.6f),
+                                color = KeeperColors.SurfaceElevated,
                                 topLeft = Offset(0f, stateLaneTop),
                                 size = Size(w, stateLaneH),
                                 cornerRadius = CornerRadius(3.dp.toPx(), 3.dp.toPx()),
                             )
 
-                            // Activity segments
                             for (blk in activeBlocks) {
                                 val cs = maxOf(viewStart, blk.startAt)
                                 val ce = minOf(viewEnd, blk.endAt)
@@ -461,40 +433,38 @@ private fun DailyTimelineCard(
                                 )
                                 if (isSelected) {
                                     drawRoundRect(
-                                        color = Color.White,
+                                        color = KeeperColors.TextPrimary,
                                         topLeft = Offset(x, appLaneTop + 1.dp.toPx()),
                                         size = Size(bw, appLaneH - 2.dp.toPx()),
                                         cornerRadius = CornerRadius(3.dp.toPx(), 3.dp.toPx()),
-                                        style = androidx.compose.ui.graphics.drawscope.Stroke(width = 1.5.dp.toPx()),
+                                        style = Stroke(width = 1.5.dp.toPx()),
                                     )
                                 }
                                 drawRoundRect(
-                                    color = KeeperColors.Emerald,
+                                    color = KeeperColors.Primary.copy(alpha = 0.75f),
                                     topLeft = Offset(x, stateLaneTop),
                                     size = Size(bw, stateLaneH),
                                     cornerRadius = CornerRadius(2.dp.toPx(), 2.dp.toPx()),
                                 )
                             }
 
-                            // Scrub cursor
                             scrubRatio?.let { r ->
                                 val cx = (r * w).coerceIn(0f, w)
                                 drawLine(
                                     color = KeeperColors.Amber,
                                     start = Offset(cx, 0f),
                                     end = Offset(cx, size.height),
-                                    strokeWidth = 2.dp.toPx(),
+                                    strokeWidth = 1.75.dp.toPx(),
                                 )
                                 drawCircle(
                                     color = KeeperColors.Amber,
-                                    radius = 4.dp.toPx(),
+                                    radius = 3.5.dp.toPx(),
                                     center = Offset(cx, 2.dp.toPx()),
                                 )
                             }
                         }
                     }
 
-                    // Time Ruler Labels
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -510,15 +480,15 @@ private fun DailyTimelineCard(
                     }
                 }
 
-                // Selected / Latest Moment Inspector Strip
+                // Selected Moment Strip (flat subtle fill, no border)
                 selectedBlock?.let { blk ->
                     val bmp = remember(blk.iconDataUrl) { decodeDataUrlIcon(blk.iconDataUrl) }
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(10.dp))
-                            .background(KeeperColors.SurfaceElevated)
-                            .padding(horizontal = 12.dp, vertical = 9.dp),
+                            .background(KeeperColors.Canvas)
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
@@ -533,7 +503,7 @@ private fun DailyTimelineCard(
                                 modifier = Modifier
                                     .size(26.dp)
                                     .clip(RoundedCornerShape(6.dp))
-                                    .background(Color(blk.category.colorHex).copy(alpha = 0.2f)),
+                                    .background(Color(blk.category.colorHex).copy(alpha = 0.14f)),
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Text(blk.label.take(1).uppercase(), color = Color(blk.category.colorHex), fontWeight = FontWeight.Bold)
@@ -543,31 +513,30 @@ private fun DailyTimelineCard(
                             Text(
                                 text = blk.label,
                                 style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = FontWeight.SemiBold,
+                                fontWeight = FontWeight.Medium,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
                             Text(
                                 text = "${formatShortClock(blk.startAt)}–${formatShortClock(blk.endAt)} · ${blk.category.label}",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = KeeperColors.TextSecondary,
+                                color = KeeperColors.TextMuted,
                             )
                         }
                         Text(
                             text = formatDurationCompact(blk.durationMs),
                             style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.Bold,
-                            color = Color(blk.category.colorHex),
+                            fontWeight = FontWeight.SemiBold,
+                            color = KeeperColors.TextPrimary,
                         )
                     }
                 }
 
-                // Refined Vertical Recent Activity Feed (Latest 6 substantial segments >= 20s)
                 val feedItems = remember(activeBlocks) {
-                    activeBlocks.filter { it.durationMs >= 20_000L }.asReversed().take(6)
+                    activeBlocks.filter { it.durationMs >= 20_000L }.asReversed().take(5)
                 }
                 if (feedItems.isNotEmpty()) {
-                    HorizontalDivider(color = KeeperColors.Border)
+                    HorizontalDivider(thickness = 0.5.dp, color = KeeperColors.BorderSubtle)
                     Column {
                         feedItems.forEachIndexed { idx, blk ->
                             TimelineFeedRow(
@@ -591,7 +560,7 @@ private fun TimelineToggleChip(label: String, selected: Boolean, onClick: () -> 
     Box(
         modifier = Modifier
             .clip(RoundedCornerShape(6.dp))
-            .background(if (selected) KeeperColors.Indigo else Color.Transparent)
+            .background(if (selected) KeeperColors.Surface else Color.Transparent)
             .clickable(onClick = onClick)
             .padding(horizontal = 9.dp, vertical = 4.dp),
     ) {
@@ -599,7 +568,7 @@ private fun TimelineToggleChip(label: String, selected: Boolean, onClick: () -> 
             text = label,
             style = MaterialTheme.typography.labelSmall,
             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-            color = if (selected) Color.White else KeeperColors.TextSecondary,
+            color = if (selected) KeeperColors.TextPrimary else KeeperColors.TextMuted,
         )
     }
 }
@@ -628,20 +597,20 @@ private fun TimelineFeedRow(
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
             modifier = Modifier
-                .width(20.dp)
+                .width(18.dp)
                 .fillMaxHeight(),
         ) {
             Box(
                 modifier = Modifier
                     .padding(top = 8.dp)
-                    .size(8.dp)
+                    .size(7.dp)
                     .clip(CircleShape)
                     .background(dotColor),
             )
             if (!isLast) {
                 Box(
                     modifier = Modifier
-                        .width(1.5.dp)
+                        .width(1.dp)
                         .weight(1f)
                         .background(KeeperColors.Border),
                 )
@@ -650,7 +619,7 @@ private fun TimelineFeedRow(
         Row(
             modifier = Modifier
                 .weight(1f)
-                .padding(start = 6.dp, top = 4.dp, bottom = 8.dp),
+                .padding(start = 6.dp, top = 4.dp, bottom = 7.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
@@ -673,7 +642,6 @@ private fun TimelineFeedRow(
                 text = formatDurationCompact(block.durationMs),
                 style = MaterialTheme.typography.labelMedium,
                 color = KeeperColors.TextSecondary,
-                fontWeight = FontWeight.Medium,
             )
         }
     }
@@ -690,9 +658,9 @@ private fun AppStatRow(app: TodayAppStat, fraction: Float) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(vertical = 4.dp),
+            .padding(vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         if (bmp != null) {
             Image(
@@ -707,7 +675,7 @@ private fun AppStatRow(app: TodayAppStat, fraction: Float) {
                 modifier = Modifier
                     .size(30.dp)
                     .clip(RoundedCornerShape(7.dp))
-                    .background(Color(app.category.colorHex).copy(alpha = 0.2f)),
+                    .background(Color(app.category.colorHex).copy(alpha = 0.14f)),
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
@@ -719,7 +687,7 @@ private fun AppStatRow(app: TodayAppStat, fraction: Float) {
             }
         }
 
-        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -736,7 +704,7 @@ private fun AppStatRow(app: TodayAppStat, fraction: Float) {
                 Spacer(Modifier.width(8.dp))
                 Text(
                     text = formatDurationCompact(app.durationMs),
-                    style = MaterialTheme.typography.bodySmall,
+                    style = MaterialTheme.typography.labelLarge,
                     fontWeight = FontWeight.SemiBold,
                     color = KeeperColors.TextPrimary,
                 )
@@ -761,63 +729,24 @@ private fun AppStatRow(app: TodayAppStat, fraction: Float) {
     }
 }
 
-@Composable
-private fun MiniStat(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    label: String,
-    value: String,
-) {
-    Column {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-            Icon(icon, contentDescription = null, modifier = Modifier.size(12.dp), tint = KeeperColors.TextMuted)
-            Text(label, style = MaterialTheme.typography.labelSmall, color = KeeperColors.TextMuted)
-        }
-        Text(value, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold, color = KeeperColors.TextPrimary)
-    }
-}
-
-@Composable
-private fun StatusMicroBadge(
-    text: String,
-    color: Color,
-    icon: androidx.compose.ui.graphics.vector.ImageVector? = null,
-) {
-    Row(
-        modifier = Modifier
-            .clip(RoundedCornerShape(99.dp))
-            .background(color.copy(alpha = 0.14f))
-            .padding(horizontal = 8.dp, vertical = 3.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
-    ) {
-        if (icon != null) {
-            Icon(icon, contentDescription = null, modifier = Modifier.size(11.dp), tint = color)
-        } else {
-            Box(modifier = Modifier.size(6.dp).clip(CircleShape).background(color))
-        }
-        Text(text, style = MaterialTheme.typography.labelSmall, color = color, fontWeight = FontWeight.Medium)
-    }
-}
-
 private fun decodeDataUrlIcon(dataUrl: String?): ImageBitmap? {
     if (dataUrl.isNullOrBlank()) return null
-    val idx = dataUrl.indexOf("base64,")
-    if (idx < 0) return null
+    val comma = dataUrl.indexOf(',')
+    val b64 = if (comma >= 0) dataUrl.substring(comma + 1) else dataUrl
     return runCatching {
-        val raw = Base64.decode(dataUrl.substring(idx + 7), Base64.DEFAULT)
-        BitmapFactory.decodeByteArray(raw, 0, raw.size)?.asImageBitmap()
+        val bytes = Base64.decode(b64, Base64.DEFAULT)
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
     }.getOrNull()
 }
 
 fun formatDurationCompact(ms: Long): String {
-    if (ms <= 0L) return "0m"
-    val totalSec = ms / 1000L
-    val h = totalSec / 3600L
-    val m = (totalSec % 3600L) / 60L
-    val s = totalSec % 60L
+    val totalMin = (ms / 60_000L).coerceAtLeast(0L)
+    val h = totalMin / 60L
+    val m = totalMin % 60L
     return when {
-        h > 0 -> "${h}h ${m}m"
-        m > 0 -> "${m}m"
-        else -> "${s}s"
+        h > 0L -> "${h}h ${m}m"
+        totalMin > 0L -> "${m}m"
+        ms > 0L -> "${ms / 1000L}s"
+        else -> "0m"
     }
 }

@@ -7,14 +7,14 @@ data class AppCategory(
 )
 
 object AppClassifier {
-    val CODING = AppCategory("coding", "开发工程", 0xFF6366F1)
-    val MEDIA = AppCategory("media", "影音娱乐", 0xFFF59E0B)
-    val SOCIAL = AppCategory("social", "社交通讯", 0xFF10B981)
-    val READING = AppCategory("reading", "阅读资讯", 0xFF06B6D4)
-    val BROWSING = AppCategory("browsing", "网页浏览", 0xFF3B82F6)
-    val GAMING = AppCategory("gaming", "游戏互动", 0xFFEC4899)
-    val UTILITY = AppCategory("utility", "工具系统", 0xFF64748B)
-    val OTHER = AppCategory("other", "其他应用", 0xFF94A3B8)
+    val CODING = AppCategory("coding", "开发工程", 0xFF1B5E4B)
+    val MEDIA = AppCategory("media", "影音娱乐", 0xFFC26D1F)
+    val SOCIAL = AppCategory("social", "社交通讯", 0xFF2F5D8C)
+    val READING = AppCategory("reading", "阅读资讯", 0xFF0E7490)
+    val BROWSING = AppCategory("browsing", "网页浏览", 0xFF475569)
+    val GAMING = AppCategory("gaming", "游戏互动", 0xFFB9382C)
+    val UTILITY = AppCategory("utility", "工具系统", 0xFF78716C)
+    val OTHER = AppCategory("other", "其他应用", 0xFFA8A29E)
 
     fun classify(processName: String, appLabel: String = ""): AppCategory {
         val hay = "${processName.lowercase()} ${appLabel.lowercase()}"
