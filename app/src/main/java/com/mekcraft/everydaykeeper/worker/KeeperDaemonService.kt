@@ -17,6 +17,7 @@ import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.mekcraft.everydaykeeper.MainActivity
 import com.mekcraft.everydaykeeper.collector.CaptureStatus
+import com.mekcraft.everydaykeeper.collector.ShizukuScreenshotBridge
 import com.mekcraft.everydaykeeper.data.local.SettingsStore
 import com.mekcraft.everydaykeeper.data.remote.EmbeddedWgManager
 import kotlinx.coroutines.CoroutineScope
@@ -89,6 +90,15 @@ class KeeperDaemonService : Service() {
 
         DaemonStateHolder.update { it.copy(running = true) }
         scope.launch { EmbeddedWgManager.ensureStarted(applicationContext) }
+        scope.launch {
+            runCatching {
+                ShizukuScreenshotBridge.ensureWatchdog(
+                    packageName = packageName,
+                    serviceComponent = "$packageName/${KeeperDaemonService::class.java.name}",
+                    intervalSec = 30,
+                )
+            }
+        }
 
         if (intent?.action == ACTION_TICK) {
             scope.launch {
@@ -173,6 +183,9 @@ class KeeperDaemonService : Service() {
         stopped.set(true)
         cancelNextAlarm(applicationContext)
         EmbeddedWgManager.stop()
+        CoroutineScope(Dispatchers.IO).launch {
+            runCatching { ShizukuScreenshotBridge.stopWatchdog() }
+        }
         loopJob?.cancel()
         loopJob = null
         DaemonStateHolder.update { it.copy(running = false) }

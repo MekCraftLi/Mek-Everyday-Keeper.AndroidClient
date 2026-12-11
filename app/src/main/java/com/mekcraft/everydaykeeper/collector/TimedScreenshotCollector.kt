@@ -122,6 +122,36 @@ object ShizukuScreenshotBridge {
         }
     }
 
+    suspend fun ensureWatchdog(
+        packageName: String,
+        serviceComponent: String,
+        intervalSec: Int = 30,
+    ): Int {
+        if (!hasShizukuPermission()) return -12
+        val svc = ensureService() ?: return -10
+        return withContext(Dispatchers.IO) {
+            try {
+                svc.ensureWatchdog(packageName, serviceComponent, intervalSec)
+            } catch (_: Throwable) {
+                service = null
+                -11
+            }
+        }
+    }
+
+    suspend fun stopWatchdog(): Int {
+        if (!hasShizukuPermission()) return -12
+        val svc = ensureService() ?: return -10
+        return withContext(Dispatchers.IO) {
+            try {
+                svc.stopWatchdog()
+            } catch (_: Throwable) {
+                service = null
+                -11
+            }
+        }
+    }
+
     private suspend fun ensureService(): IShizukuCaptureService? {
         val current = service
         if (current != null && current.asBinder().pingBinder()) {
