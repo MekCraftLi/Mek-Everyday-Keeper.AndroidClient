@@ -211,7 +211,16 @@ class SyncWorker(
 ) : CoroutineWorker(appContext, params) {
 
     override suspend fun doWork(): Result {
-        val summary = runOnce(applicationContext)
+        val settings = SettingsStore(applicationContext).load()
+        if (settings.daemonEnabled && !DaemonStateHolder.state.value.running) {
+            val intervalMs = (settings.screenshotIntervalSec.coerceIn(15, 3600)) * 1000L
+            KeeperDaemonService.scheduleNextAlarm(applicationContext, intervalMs)
+            KeeperDaemonService.start(applicationContext)
+        }
+        val summary = runOnce(
+            applicationContext,
+            captureTimedScreenshot = settings.timedScreenshotEnabled,
+        )
         return if (summary.errors.isEmpty()) Result.success() else Result.retry()
     }
 

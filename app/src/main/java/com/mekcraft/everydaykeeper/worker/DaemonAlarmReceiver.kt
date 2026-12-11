@@ -15,8 +15,12 @@ import com.mekcraft.everydaykeeper.data.local.SettingsStore
 
 class DaemonAlarmReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent?) {
-        if (intent?.action != KeeperDaemonService.ACTION_TICK) return
+        val act = intent?.action ?: return
+        val isBoot = act == Intent.ACTION_BOOT_COMPLETED || act == Intent.ACTION_MY_PACKAGE_REPLACED
+        if (act != KeeperDaemonService.ACTION_TICK && !isBoot) return
+
         val settings = SettingsStore(context).load()
+        if (isBoot && !settings.daemonEnabled) return
         val intervalMs = (settings.screenshotIntervalSec.coerceIn(15, 3600)) * 1000L
 
         // Always re-arm the next alarm immediately so network/service delays cannot break the chain.
