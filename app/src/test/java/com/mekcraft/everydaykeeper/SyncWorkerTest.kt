@@ -71,6 +71,9 @@ private class FakeKeeperDao : KeeperDao {
         metrics.filter { it.metric == metric && it.ts in fromMs..toMs }
     override suspend fun getEntitiesByKind(kind: String) =
         entities.filter { it.kind == kind }
+    override suspend fun deleteEntityById(id: String) {
+        entities.removeAll { it.id == id }
+    }
 }
 
 class SyncWorkerTest {

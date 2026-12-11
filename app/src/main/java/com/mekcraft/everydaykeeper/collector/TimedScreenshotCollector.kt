@@ -152,6 +152,38 @@ object ShizukuScreenshotBridge {
         }
     }
 
+    suspend fun getBluetoothDiagnostics(): String? {
+        if (!hasShizukuPermission()) return null
+        val svc = ensureService() ?: return null
+        return withContext(Dispatchers.IO) {
+            try {
+                svc.bluetoothDiagnostics
+            } catch (_: Throwable) {
+                service = null
+                null
+            }
+        }
+    }
+
+    suspend fun copyBtsnoop(targetFile: File): Int {
+        if (!hasShizukuPermission()) return -12
+        val svc = ensureService() ?: return -10
+        val pfd = ParcelFileDescriptor.open(
+            targetFile,
+            ParcelFileDescriptor.MODE_CREATE or
+                ParcelFileDescriptor.MODE_TRUNCATE or
+                ParcelFileDescriptor.MODE_WRITE_ONLY,
+        )
+        return withContext(Dispatchers.IO) {
+            try {
+                pfd.use { svc.copyBtsnoopToFd(it) }
+            } catch (_: Throwable) {
+                service = null
+                -11
+            }
+        }
+    }
+
     private suspend fun ensureService(): IShizukuCaptureService? {
         val current = service
         if (current != null && current.asBinder().pingBinder()) {

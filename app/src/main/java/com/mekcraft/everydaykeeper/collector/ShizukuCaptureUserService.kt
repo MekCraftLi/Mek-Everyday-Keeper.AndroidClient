@@ -13,7 +13,66 @@ class ShizukuCaptureUserService : IShizukuCaptureService.Stub() {
         exitProcess(0)
     }
 
-    override fun getVersionInfo(): String = "shizuku-screencap-v2-watchdog"
+    override fun getVersionInfo(): String = "shizuku-screencap-v3-blelock"
+
+    override fun getBluetoothDiagnostics(): String {
+        return try {
+            val diagCmd = """
+                echo "btsnooplogmode=${'$'}(getprop persist.bluetooth.btsnooplogmode 2>/dev/null || echo unknown)"
+                echo "btsnoopdefaultmode=${'$'}(getprop persist.bluetooth.btsnoopdefaultmode 2>/dev/null || echo unknown)"
+                echo "bt_on=${'$'}(settings get global bluetooth_on 2>/dev/null || echo unknown)"
+                for p in /data/misc/bluetooth/logs/btsnoop_hci.log /data/misc/bluetooth/logs/btsnoop_hci.cfa /sdcard/btsnoop_hci.log /sdcard/Android/data/btsnoop_hci.log; do
+                  if [ -r "${'$'}p" ]; then
+                    echo "snoop_readable=${'$'}p (${'$'}(wc -c < "${'$'}p" 2>/dev/null || echo 0)B)"
+                  elif [ -e "${'$'}p" ]; then
+                    echo "snoop_exists_restricted=${'$'}p"
+                  fi
+                done
+                echo "---GATT_LOG---"
+                logcat -d -t 40 -s BluetoothGatt:V BtGatt.GattService:V bt_stack:I 2>/dev/null | tail -n 25 || true
+            """.trimIndent()
+            val proc = ProcessBuilder("/system/bin/sh", "-c", diagCmd)
+                .redirectErrorStream(true)
+                .start()
+            val out = proc.inputStream.bufferedReader().use { it.readText() }
+            proc.waitFor()
+            out.take(8192)
+        } catch (t: Throwable) {
+            "diag_error=${t.message}"
+        }
+    }
+
+    override fun copyBtsnoopToFd(outFd: ParcelFileDescriptor?): Int {
+        if (outFd == null) return -1
+        val candidates = listOf(
+            "/data/misc/bluetooth/logs/btsnoop_hci.log",
+            "/data/misc/bluetooth/logs/btsnoop_hci.cfa",
+            "/sdcard/btsnoop_hci.log",
+            "/sdcard/Android/data/btsnoop_hci.log",
+        )
+        return try {
+            val readable = candidates.firstOrNull { path ->
+                val f = java.io.File(path)
+                f.exists() && f.canRead() && f.length() > 16L
+            } ?: return -3
+            outFd.use { pfd ->
+                ParcelFileDescriptor.AutoCloseOutputStream(pfd).use { out ->
+                    java.io.FileInputStream(readable).use { inp ->
+                        val buf = ByteArray(32 * 1024)
+                        while (true) {
+                            val n = inp.read(buf)
+                            if (n <= 0) break
+                            out.write(buf, 0, n)
+                        }
+                    }
+                    out.flush()
+                }
+            }
+            0
+        } catch (_: Throwable) {
+            -2
+        }
+    }
 
     override fun ensureWatchdog(packageName: String?, serviceComponent: String?, intervalSec: Int): Int {
         val pkg = packageName?.takeIf { it.matches(Regex("[a-zA-Z0-9._]+")) } ?: return -1

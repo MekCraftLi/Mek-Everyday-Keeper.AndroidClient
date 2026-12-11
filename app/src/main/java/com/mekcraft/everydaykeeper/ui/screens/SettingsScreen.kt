@@ -17,6 +17,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.BatterySaver
+import androidx.compose.material.icons.rounded.Bluetooth
 import androidx.compose.material.icons.rounded.CameraAlt
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ErrorOutline
@@ -62,6 +63,7 @@ fun SettingsScreen(
     mediaGranted: Boolean,
     notifGranted: Boolean,
     batteryIgnored: Boolean,
+    bleGranted: Boolean,
     onBaseUrlChange: (String) -> Unit,
     onAuthTokenChange: (String) -> Unit,
     onDeviceIdChange: (String) -> Unit,
@@ -72,6 +74,7 @@ fun SettingsScreen(
     onGrantMedia: () -> Unit,
     onGrantNotif: () -> Unit,
     onGrantBattery: () -> Unit,
+    onGrantBle: () -> Unit,
 ) {
     var showToken by remember { mutableStateOf(false) }
 
@@ -153,6 +156,15 @@ fun SettingsScreen(
                     granted = batteryIgnored,
                     actionText = "设置",
                     onAction = onGrantBattery,
+                )
+                HorizontalDivider(color = KeeperColors.Border)
+                PermissionRow(
+                    icon = Icons.Rounded.Bluetooth,
+                    title = "蓝牙门锁探测权限 (BLE)",
+                    subtitle = if (bleGranted) "已授权 · 支持扫描门锁广播与只读 GATT 探测" else "未授权 · 仅影响「门锁」通信分析功能",
+                    granted = bleGranted,
+                    actionText = "授权",
+                    onAction = onGrantBle,
                 )
             }
         }

@@ -2,6 +2,8 @@ package com.mekcraft.everydaykeeper
 
 import android.Manifest
 import android.app.AppOpsManager
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
@@ -12,7 +14,9 @@ import android.os.Build
 import android.os.Bundle
 import android.os.PowerManager
 import android.os.Process
+import android.provider.OpenableColumns
 import android.provider.Settings
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -21,6 +25,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.BluetoothSearching
 import androidx.compose.material.icons.rounded.CameraAlt
 import androidx.compose.material.icons.rounded.Dashboard
 import androidx.compose.material.icons.rounded.Hub
@@ -47,8 +52,15 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.ContextCompat
 import android.net.ConnectivityManager
 import android.net.Network
+import com.mekcraft.everydaykeeper.collector.BleLockScanner
 import com.mekcraft.everydaykeeper.collector.ShizukuScreenshotBridge
 import com.mekcraft.everydaykeeper.collector.TimedScreenshotCollector
+import com.mekcraft.everydaykeeper.core.blelock.BleLockCrypto
+import com.mekcraft.everydaykeeper.core.blelock.BleLockReport
+import com.mekcraft.everydaykeeper.core.blelock.BleLockReportGenerator
+import com.mekcraft.everydaykeeper.core.blelock.BtsnoopAnalysisResult
+import com.mekcraft.everydaykeeper.core.blelock.BtsnoopParser
+import com.mekcraft.everydaykeeper.core.blelock.GattInspectionResult
 import com.mekcraft.everydaykeeper.core.category.AppClassifier
 import com.mekcraft.everydaykeeper.core.model.NetworkDiagnosticResult
 import com.mekcraft.everydaykeeper.data.local.AgentSettings
@@ -59,6 +71,7 @@ import com.mekcraft.everydaykeeper.data.remote.KeeperApiClient
 import com.mekcraft.everydaykeeper.data.remote.RouteManager
 import java.io.File
 import com.mekcraft.everydaykeeper.ui.screens.CaptureScreen
+import com.mekcraft.everydaykeeper.ui.screens.LockAnalysisScreen
 import com.mekcraft.everydaykeeper.ui.screens.NetworkScreen
 import com.mekcraft.everydaykeeper.ui.screens.QueueCounts
 import com.mekcraft.everydaykeeper.ui.screens.SettingsScreen
@@ -126,11 +139,21 @@ private fun KeeperMainScaffold() {
     var mediaGranted by remember { mutableStateOf(hasMediaPermission(context)) }
     var notifGranted by remember { mutableStateOf(hasNotifPermission(context)) }
     var batteryIgnored by remember { mutableStateOf(isIgnoringBatteryOpt(context)) }
+    var bleGranted by remember { mutableStateOf(BleLockScanner.hasBlePermissions(context)) }
+    var bluetoothEnabled by remember { mutableStateOf(BleLockScanner.isBluetoothEnabled(context)) }
     var shizukuRunning by remember { mutableStateOf(ShizukuScreenshotBridge.isShizukuAvailable()) }
     var shizukuGranted by remember { mutableStateOf(ShizukuScreenshotBridge.hasShizukuPermission()) }
 
     val daemonStatus by DaemonStateHolder.state.collectAsState()
     val routeState by RouteManager.state.collectAsState()
+    val bleScanState by BleLockScanner.state.collectAsState()
+    var inspectingGattAddr by remember { mutableStateOf<String?>(null) }
+    var gattResult by remember { mutableStateOf<GattInspectionResult?>(null) }
+    var btsnoopResult by remember { mutableStateOf<BtsnoopAnalysisResult?>(null) }
+    var shizukuBtDiag by remember { mutableStateOf<String?>(null) }
+    var bleBusyMsg by remember { mutableStateOf<String?>(null) }
+    var savedLockReports by remember { mutableStateOf<List<BleLockReport>>(emptyList()) }
+    var pendingSnoopKeys by remember { mutableStateOf<Pair<String?, String?>>(null to null) }
     var queueCounts by remember { mutableStateOf(QueueCounts()) }
     var pendingAssets by remember { mutableStateOf<List<LocalAssetEntity>>(emptyList()) }
     var todayModel by remember { mutableStateOf(TodayUiModel()) }
@@ -158,6 +181,43 @@ private fun KeeperMainScaffold() {
     ) { granted ->
         notifGranted = granted
         if (daemonEnabled) KeeperDaemonService.start(context)
+    }
+
+    val blePermLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) {
+        bleGranted = BleLockScanner.hasBlePermissions(context)
+        bluetoothEnabled = BleLockScanner.isBluetoothEnabled(context)
+    }
+
+    val btsnoopPickerLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            bleBusyMsg = "正在解析导入的 HCI Snoop 蓝牙抓包日志…"
+            try {
+                val (aesHex, sm4Hex) = pendingSnoopKeys
+                val aesBytes = aesHex?.let { BleLockCrypto.parseAesKeyString(it) }
+                val sm4Bytes = sm4Hex?.let { BleLockCrypto.parseAesKeyString(it) }
+                val fileName = resolveDisplayName(context, uri) ?: "btsnoop_hci.log"
+                val parsed = withContext(Dispatchers.IO) {
+                    context.contentResolver.openInputStream(uri)?.use { inp ->
+                        BtsnoopParser.parse(inp, sourceName = fileName, aesKeyBytes = aesBytes, sm4KeyBytes = sm4Bytes)
+                    }
+                }
+                if (parsed != null) {
+                    btsnoopResult = parsed
+                    Toast.makeText(context, "解析完成：重组 ${parsed.reassembledFrames} 条协议帧", Toast.LENGTH_SHORT).show()
+                } else {
+                    Toast.makeText(context, "无法读取所选文件", Toast.LENGTH_SHORT).show()
+                }
+            } catch (t: Throwable) {
+                Toast.makeText(context, "解析失败：${t.message}", Toast.LENGTH_LONG).show()
+            } finally {
+                bleBusyMsg = null
+            }
+        }
     }
 
     DisposableEffect(Unit) {
@@ -189,6 +249,7 @@ private fun KeeperMainScaffold() {
         runCatching { cm?.registerDefaultNetworkCallback(netCb) }
 
         onDispose {
+            BleLockScanner.stopScan(context)
             Shizuku.removeRequestPermissionResultListener(permListener)
             Shizuku.removeBinderReceivedListener(binderReceivedListener)
             Shizuku.removeBinderDeadListener(binderDeadListener)
@@ -201,6 +262,8 @@ private fun KeeperMainScaffold() {
         mediaGranted = hasMediaPermission(context)
         notifGranted = hasNotifPermission(context)
         batteryIgnored = isIgnoringBatteryOpt(context)
+        bleGranted = BleLockScanner.hasBlePermissions(context)
+        bluetoothEnabled = BleLockScanner.isBluetoothEnabled(context)
         shizukuRunning = ShizukuScreenshotBridge.isShizukuAvailable()
         shizukuGranted = ShizukuScreenshotBridge.hasShizukuPermission()
 
@@ -213,6 +276,9 @@ private fun KeeperMainScaffold() {
         )
         pendingAssets = dao.getUnsyncedAssetsRecent(60)
         todayModel = loadLocalTodayInsights(context, app.database)
+        savedLockReports = withContext(Dispatchers.IO) {
+            BleLockReportGenerator.loadSavedReports(dao)
+        }
     }
 
     suspend fun runNetDiag(measureBandwidth: Boolean) {
@@ -275,6 +341,7 @@ private fun KeeperMainScaffold() {
         listOf(
             NavDestination("今日", Icons.Rounded.Dashboard),
             NavDestination("采样", Icons.Rounded.CameraAlt),
+            NavDestination("门锁", Icons.AutoMirrored.Rounded.BluetoothSearching),
             NavDestination("链路", Icons.Rounded.Hub),
             NavDestination("设置", Icons.Rounded.Settings),
         )
@@ -321,7 +388,7 @@ private fun KeeperMainScaffold() {
                             if (authToken.isNotBlank()) runNetDiag(measureBandwidth = false)
                         }
                     },
-                    onJumpNetwork = { selectedTab = 2 },
+                    onJumpNetwork = { selectedTab = 3 },
                 )
 
                 1 -> CaptureScreen(
@@ -387,7 +454,168 @@ private fun KeeperMainScaffold() {
                     },
                 )
 
-                2 -> NetworkScreen(
+                2 -> LockAnalysisScreen(
+                    blePermGranted = bleGranted,
+                    bluetoothEnabled = bluetoothEnabled,
+                    shizukuReady = shizukuRunning && shizukuGranted,
+                    scanState = bleScanState,
+                    inspectingAddress = inspectingGattAddr,
+                    gattResult = gattResult,
+                    btsnoopResult = btsnoopResult,
+                    shizukuDiagText = shizukuBtDiag,
+                    busyMessage = bleBusyMsg,
+                    savedReports = savedLockReports,
+                    onRequestBlePerm = {
+                        blePermLauncher.launch(BleLockScanner.requiredBlePermissions())
+                    },
+                    onToggleScan = {
+                        bluetoothEnabled = BleLockScanner.isBluetoothEnabled(context)
+                        if (bleScanState.scanning) {
+                            BleLockScanner.stopScan(context)
+                        } else {
+                            BleLockScanner.startScan(context)
+                        }
+                    },
+                    onInspectGatt = { dev ->
+                        if (inspectingGattAddr == null) {
+                            scope.launch {
+                                inspectingGattAddr = dev.address
+                                bleBusyMsg = "正在只读连接 ${dev.name} (${dev.address}) 探测 GATT 服务…"
+                                try {
+                                    BleLockScanner.stopScan(context)
+                                    gattResult = BleLockScanner.inspectGattReadOnly(context, dev.address, dev.name)
+                                } finally {
+                                    inspectingGattAddr = null
+                                    bleBusyMsg = null
+                                }
+                            }
+                        }
+                    },
+                    onSaveScanReport = { devices, gatt ->
+                        scope.launch {
+                            val report = BleLockReportGenerator.buildReport(
+                                deviceId = deviceId,
+                                sourceType = if (gatt != null && devices.isEmpty()) "gatt_probe" else "live_scan",
+                                devices = devices,
+                                gattInspection = gatt,
+                                environmentNotes = listOfNotNull(
+                                    "Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT}) · 蓝牙开启=$bluetoothEnabled",
+                                    "Shizuku 就绪=${shizukuRunning && shizukuGranted}",
+                                    shizukuBtDiag?.lines()?.firstOrNull(),
+                                ),
+                            )
+                            withContext(Dispatchers.IO) {
+                                BleLockReportGenerator.saveReport(
+                                    dao = app.database.dao(),
+                                    reportDir = File(context.filesDir, BleLockReportGenerator.REPORT_DIR_NAME),
+                                    report = report,
+                                )
+                            }
+                            refreshDashboardState()
+                            Toast.makeText(context, "门锁探测报告已保存，将在下轮同步上传服务端", Toast.LENGTH_SHORT).show()
+                        }
+                    },
+                    onPickBtsnoopFile = { aesHex, sm4Hex ->
+                        pendingSnoopKeys = aesHex to sm4Hex
+                        btsnoopPickerLauncher.launch(arrayOf("*/*"))
+                    },
+                    onPullShizukuBtDiag = { aesHex, sm4Hex ->
+                        scope.launch {
+                            bleBusyMsg = "正在通过 Shizuku 收集系统蓝牙诊断并尝试拉取 btsnoop…"
+                            try {
+                                val diag = ShizukuScreenshotBridge.getBluetoothDiagnostics()
+                                shizukuBtDiag = diag ?: "Shizuku 诊断调用失败，请确认 Shizuku 权限已授予"
+                                val tmpSnoop = File(context.cacheDir, "shizuku_btsnoop_hci.log")
+                                val rc = ShizukuScreenshotBridge.copyBtsnoop(tmpSnoop)
+                                if (rc == 0 && tmpSnoop.exists() && tmpSnoop.length() > 16L) {
+                                    val aesBytes = aesHex?.let { BleLockCrypto.parseAesKeyString(it) }
+                                    val sm4Bytes = sm4Hex?.let { BleLockCrypto.parseAesKeyString(it) }
+                                    val parsed = withContext(Dispatchers.IO) {
+                                        tmpSnoop.inputStream().use { inp ->
+                                            BtsnoopParser.parse(inp, "shizuku:btsnoop_hci.log", aesBytes, sm4Bytes)
+                                        }
+                                    }
+                                    tmpSnoop.delete()
+                                    btsnoopResult = parsed
+                                    Toast.makeText(context, "Shizuku 已直接拉取并解析 ${parsed.reassembledFrames} 帧", Toast.LENGTH_SHORT).show()
+                                } else {
+                                    tmpSnoop.delete()
+                                    Toast.makeText(context, "已获取蓝牙诊断（系统限制直读 snoop，可通过「导入 Snoop 日志」选择文件）", Toast.LENGTH_LONG).show()
+                                }
+                            } finally {
+                                bleBusyMsg = null
+                            }
+                        }
+                    },
+                    onSaveBtsnoopReport = { parsed ->
+                        scope.launch {
+                            val report = BleLockReportGenerator.buildReport(
+                                deviceId = deviceId,
+                                sourceType = "btsnoop",
+                                btsnoop = parsed,
+                                environmentNotes = listOfNotNull(
+                                    "Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})",
+                                    shizukuBtDiag?.lines()?.firstOrNull(),
+                                ),
+                            )
+                            withContext(Dispatchers.IO) {
+                                BleLockReportGenerator.saveReport(
+                                    dao = app.database.dao(),
+                                    reportDir = File(context.filesDir, BleLockReportGenerator.REPORT_DIR_NAME),
+                                    report = report,
+                                )
+                            }
+                            refreshDashboardState()
+                            Toast.makeText(context, "HCI Snoop 分析报告已保存并加入同步队列", Toast.LENGTH_SHORT).show()
+                        }
+                    },
+                    onSaveManualReport = { cred, frames ->
+                        scope.launch {
+                            val report = BleLockReportGenerator.buildReport(
+                                deviceId = deviceId,
+                                sourceType = "manual_decode",
+                                credential = cred,
+                                manualFrames = frames,
+                                environmentNotes = listOf("Android ${Build.VERSION.RELEASE} 手动报文/凭证解析"),
+                            )
+                            withContext(Dispatchers.IO) {
+                                BleLockReportGenerator.saveReport(
+                                    dao = app.database.dao(),
+                                    reportDir = File(context.filesDir, BleLockReportGenerator.REPORT_DIR_NAME),
+                                    report = report,
+                                )
+                            }
+                            refreshDashboardState()
+                            Toast.makeText(context, "报文解析报告已保存并加入同步队列", Toast.LENGTH_SHORT).show()
+                        }
+                    },
+                    onCopyReport = { report ->
+                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                        cm?.setPrimaryClip(ClipData.newPlainText(report.title, report.markdown))
+                        Toast.makeText(context, "已复制 Markdown 报告到剪贴板", Toast.LENGTH_SHORT).show()
+                    },
+                    onShareReport = { report ->
+                        val intent = Intent(Intent.ACTION_SEND).apply {
+                            type = "text/plain"
+                            putExtra(Intent.EXTRA_SUBJECT, report.title)
+                            putExtra(Intent.EXTRA_TEXT, report.markdown)
+                        }
+                        context.startActivity(Intent.createChooser(intent, "分享门锁通信分析报告"))
+                    },
+                    onDeleteReport = { report ->
+                        scope.launch {
+                            withContext(Dispatchers.IO) {
+                                app.database.dao().deleteEntityById(report.id)
+                                runCatching {
+                                    File(File(context.filesDir, BleLockReportGenerator.REPORT_DIR_NAME), "${report.id}.md").delete()
+                                }
+                            }
+                            refreshDashboardState()
+                        }
+                    },
+                )
+
+                3 -> NetworkScreen(
                     deviceName = deviceName,
                     serverStatusText = serverStatusText,
                     routeState = routeState,
@@ -425,7 +653,7 @@ private fun KeeperMainScaffold() {
                     },
                 )
 
-                3 -> SettingsScreen(
+                4 -> SettingsScreen(
                     baseUrl = baseUrl,
                     authToken = authToken,
                     deviceId = deviceId,
@@ -437,6 +665,7 @@ private fun KeeperMainScaffold() {
                     mediaGranted = mediaGranted,
                     notifGranted = notifGranted,
                     batteryIgnored = batteryIgnored,
+                    bleGranted = bleGranted,
                     onBaseUrlChange = { baseUrl = it },
                     onAuthTokenChange = { authToken = it },
                     onDeviceIdChange = { deviceId = it },
@@ -468,6 +697,9 @@ private fun KeeperMainScaffold() {
                             data = Uri.parse("package:${context.packageName}")
                         }
                         context.startActivity(intent)
+                    },
+                    onGrantBle = {
+                        blePermLauncher.launch(BleLockScanner.requiredBlePermissions())
                     },
                 )
             }
@@ -634,4 +866,12 @@ private fun hasNotifPermission(context: Context): Boolean {
 private fun isIgnoringBatteryOpt(context: Context): Boolean {
     val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return true
     return pm.isIgnoringBatteryOptimizations(context.packageName)
+}
+
+private fun resolveDisplayName(context: Context, uri: Uri): String? {
+    return runCatching {
+        context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+            if (c.moveToFirst()) c.getString(0) else null
+        }
+    }.getOrNull() ?: uri.lastPathSegment
 }

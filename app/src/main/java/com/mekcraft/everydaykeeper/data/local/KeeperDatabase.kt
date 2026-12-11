@@ -140,6 +140,9 @@ interface KeeperDao {
 
     @Query("SELECT * FROM local_entities WHERE kind = :kind")
     suspend fun getEntitiesByKind(kind: String): List<LocalSnapshotEntity>
+
+    @Query("DELETE FROM local_entities WHERE id = :id")
+    suspend fun deleteEntityById(id: String)
 }
 
 @Database(
