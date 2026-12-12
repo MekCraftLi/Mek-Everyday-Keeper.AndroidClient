@@ -75,9 +75,10 @@ class SyncEngine(
         var asSynced = 0
         var asDeduped = 0
 
-        // 1. Events batch (idempotent ULID + gzip)
-        val pendingEvents = dao.getUnsyncedEvents(200)
-        if (pendingEvents.isNotEmpty()) {
+        // 1. Events batch (idempotent ULID + gzip; drain up to 10 batches so backfills flush promptly)
+        for (batchIdx in 0 until 10) {
+            val pendingEvents = dao.getUnsyncedEvents(200)
+            if (pendingEvents.isEmpty()) break
             val payload = IngestEventsRequest(
                 device = DevicePayload(
                     id = settings.deviceId,
@@ -100,12 +101,17 @@ class SyncEngine(
                     )
                 },
             )
+            var batchFailed = false
             api.postEvents(settings.baseUrl, settings.authToken, payload)
                 .onSuccess {
                     dao.markEventsSynced(pendingEvents.map { it.id })
-                    evSynced = pendingEvents.size
+                    evSynced += pendingEvents.size
                 }
-                .onFailure { errs.add("events: ${it.message}") }
+                .onFailure {
+                    errs.add("events: ${it.message}")
+                    batchFailed = true
+                }
+            if (batchFailed || pendingEvents.size < 200) break
         }
 
         // 2. Metrics batch

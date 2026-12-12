@@ -63,6 +63,7 @@ import com.mekcraft.everydaykeeper.collector.BleLockScanner
 import com.mekcraft.everydaykeeper.collector.LockUnlockResult
 import com.mekcraft.everydaykeeper.collector.ShizukuScreenshotBridge
 import com.mekcraft.everydaykeeper.collector.TimedScreenshotCollector
+import com.mekcraft.everydaykeeper.collector.UsageCollector
 import com.mekcraft.everydaykeeper.core.blelock.BleLockCrypto
 import com.mekcraft.everydaykeeper.core.blelock.BleLockFrameBuilder
 import com.mekcraft.everydaykeeper.core.blelock.BleLockProtocolAnalyzer
@@ -424,6 +425,11 @@ private fun KeeperMainScaffold() {
                     netDiag = netDiag,
                     onRefresh = {
                         scope.launch {
+                            withContext(Dispatchers.IO) {
+                                runCatching {
+                                    UsageCollector(context, app.database.dao()).collect(deviceId)
+                                }
+                            }
                             refreshDashboardState()
                             if (authToken.isNotBlank()) runNetDiag(measureBandwidth = false)
                         }
@@ -877,10 +883,12 @@ private suspend fun loadLocalTodayInsights(context: Context, db: KeeperDatabase)
             set(Calendar.MILLISECOND, 0)
         }
         val dayStart = cal.timeInMillis
+        val dayEnd = dayStart + 86_400_000L
         val nowMs = System.currentTimeMillis()
+        val effectiveEnd = minOf(nowMs, dayEnd)
 
-        val events = dao.getEventsBetween(dayStart, nowMs).filter { !it.isIdle }
-        val pickupSamples = dao.getMetricsBetween("usage.pickups", dayStart, nowMs)
+        val events = dao.getEventsOverlapping(dayStart, effectiveEnd).filter { !it.isIdle }
+        val pickupSamples = dao.getMetricsBetween("usage.pickups", dayStart, effectiveEnd)
         val pickups = pickupSamples.sumOf { it.value.toInt() }
 
         val iconMap = mutableMapOf<String, String>()
@@ -903,14 +911,23 @@ private suspend fun loadLocalTodayInsights(context: Context, db: KeeperDatabase)
         var totalMs = 0L
 
         for (ev in events) {
-            val dur = ev.durationMs.coerceAtLeast(0L)
+            val s = maxOf(ev.startAt, dayStart)
+            val e = minOf(ev.endAt, effectiveEnd)
+            val dur = (e - s).coerceAtLeast(0L)
+            if (dur <= 0L) continue
             totalMs += dur
             byPkg[ev.processName] = (byPkg[ev.processName] ?: 0L) + dur
             if (!ev.appLabel.isNullOrBlank()) pkgLabels[ev.processName] = ev.appLabel
 
-            val c = Calendar.getInstance().apply { timeInMillis = ev.startAt }
-            val hr = c.get(Calendar.HOUR_OF_DAY).coerceIn(0, 23)
-            hourly[hr] += dur
+            // Split duration accurately across hour boundaries (e.g. 14:57..15:37).
+            var cursor = s
+            while (cursor < e) {
+                val hrIdx = (((cursor - dayStart) / 3_600_000L).toInt()).coerceIn(0, 23)
+                val nextHourStart = dayStart + (hrIdx + 1) * 3_600_000L
+                val sliceEnd = minOf(e, nextHourStart)
+                hourly[hrIdx] += (sliceEnd - cursor).coerceAtLeast(0L)
+                cursor = sliceEnd
+            }
         }
 
         val appList = byPkg.entries

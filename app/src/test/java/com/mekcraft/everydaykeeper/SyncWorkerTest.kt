@@ -67,6 +67,8 @@ private class FakeKeeperDao : KeeperDao {
     override suspend fun putCursor(cursor: SyncCursorEntity) { cursors[cursor.key] = cursor.value }
     override suspend fun getEventsBetween(fromMs: Long, toMs: Long) =
         events.filter { it.startAt in fromMs..toMs }
+    override suspend fun getEventsOverlapping(fromMs: Long, toMs: Long) =
+        events.filter { it.endAt >= fromMs && it.startAt <= toMs }
     override suspend fun getMetricsBetween(metric: String, fromMs: Long, toMs: Long) =
         metrics.filter { it.metric == metric && it.ts in fromMs..toMs }
     override suspend fun getEntitiesByKind(kind: String) =

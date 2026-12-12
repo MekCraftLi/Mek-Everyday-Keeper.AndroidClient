@@ -135,6 +135,9 @@ interface KeeperDao {
     @Query("SELECT * FROM local_events WHERE startAt >= :fromMs AND startAt <= :toMs ORDER BY startAt ASC")
     suspend fun getEventsBetween(fromMs: Long, toMs: Long): List<LocalEventEntity>
 
+    @Query("SELECT * FROM local_events WHERE endAt >= :fromMs AND startAt <= :toMs ORDER BY startAt ASC")
+    suspend fun getEventsOverlapping(fromMs: Long, toMs: Long): List<LocalEventEntity>
+
     @Query("SELECT * FROM local_metrics WHERE metric = :metric AND ts >= :fromMs AND ts <= :toMs ORDER BY ts ASC")
     suspend fun getMetricsBetween(metric: String, fromMs: Long, toMs: Long): List<LocalMetricEntity>
 
