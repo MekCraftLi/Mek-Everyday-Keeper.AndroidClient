@@ -62,6 +62,7 @@ private class FakeKeeperDao : KeeperDao {
         assets.removeAll { it.id == id }
     }
     override suspend fun countUnsyncedAssets() = assets.count { !it.synced }
+    override suspend fun hasAssetSha256(sha256: String) = if (assets.any { it.sha256 == sha256 }) 1 else 0
 
     override suspend fun getCursor(key: String) = cursors[key]
     override suspend fun putCursor(cursor: SyncCursorEntity) { cursors[cursor.key] = cursor.value }
@@ -131,14 +132,15 @@ class SyncWorkerTest {
                     ),
                     LocalAssetEntity(
                         id = "01AST000000000000000000002",
-                        contentUri = "content://shot/2",
-                        kind = "screenshot",
+                        contentUri = "content://photo/2",
+                        kind = "photo",
                         sha256 = "deadbeef",
-                        mimeType = "image/png",
+                        mimeType = "image/jpeg",
                         sizeBytes = 4,
                         width = 1080,
                         height = 2400,
                         capturedAt = 1796280032000L,
+                        metadataJson = """{"source":"album","bucket":"DCIM/Camera","display_name":"IMG_01.jpg"}""",
                     ),
                 )
             )

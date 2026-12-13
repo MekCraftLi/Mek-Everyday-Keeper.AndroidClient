@@ -12,6 +12,7 @@ data class AgentSettings(
     val timedScreenshotEnabled: Boolean = true,
     val screenshotIntervalSec: Int = 60,
     val daemonEnabled: Boolean = true,
+    val albumSyncEnabled: Boolean = true,
 )
 
 class SettingsStore(context: Context) {
@@ -29,6 +30,7 @@ class SettingsStore(context: Context) {
             timedScreenshotEnabled = prefs.getBoolean("timed_screenshot_enabled", true),
             screenshotIntervalSec = prefs.getInt("screenshot_interval_sec", 60).coerceIn(15, 3600),
             daemonEnabled = prefs.getBoolean("daemon_enabled", true),
+            albumSyncEnabled = prefs.getBoolean("album_sync_enabled", true),
         )
     }
 
@@ -42,6 +44,7 @@ class SettingsStore(context: Context) {
             .putBoolean("timed_screenshot_enabled", s.timedScreenshotEnabled)
             .putInt("screenshot_interval_sec", s.screenshotIntervalSec.coerceIn(15, 3600))
             .putBoolean("daemon_enabled", s.daemonEnabled)
+            .putBoolean("album_sync_enabled", s.albumSyncEnabled)
             .apply()
     }
 }

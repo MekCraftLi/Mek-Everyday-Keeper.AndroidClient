@@ -45,6 +45,7 @@ data class SyncSummary(
     val iconsCollected: Int = 0,
     val metricsCollected: Int = 0,
     val screenshotsScanned: Int = 0,
+    val photosScanned: Int = 0,
     val timedCapture: TimedCaptureResult? = null,
     val eventsSynced: Int = 0,
     val metricsSynced: Int = 0,
@@ -184,6 +185,7 @@ class SyncEngine(
                         sizeBytes = asset.sizeBytes,
                         width = asset.width,
                         height = asset.height,
+                        metadataJson = asset.metadataJson,
                     )
                     putRes.onSuccess {
                         dao.markAssetSynced(asset.id)
@@ -264,7 +266,10 @@ class SyncWorker(
                 nowMs,
             )
             val mets = DeviceMetricsCollector(context, dao).collect(settings.deviceId, nowMs)
-            val shots = MediaSyncCollector(context, dao).scanScreenshots(nowMs)
+            val mediaReport = MediaSyncCollector(context, dao).scanMedia(
+                nowMs = nowMs,
+                includeAlbumPhotos = settings.albumSyncEnabled,
+            )
 
             val timedCap = if (captureTimedScreenshot && settings.timedScreenshotEnabled) {
                 TimedScreenshotCollector(context, dao).captureIfEligible(nowMs)
@@ -317,7 +322,8 @@ class SyncWorker(
                 eventsCollected = evs.size,
                 iconsCollected = iconCnt,
                 metricsCollected = mets.size,
-                screenshotsScanned = shots + if (timedCap?.status == CaptureStatus.CAPTURED) 1 else 0,
+                screenshotsScanned = mediaReport.screenshotsScanned + if (timedCap?.status == CaptureStatus.CAPTURED) 1 else 0,
+                photosScanned = mediaReport.photosScanned,
                 timedCapture = timedCap,
             )
         }

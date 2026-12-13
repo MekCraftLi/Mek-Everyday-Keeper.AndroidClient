@@ -180,6 +180,7 @@ class KeeperApiClient(
         sizeBytes: Long,
         width: Int?,
         height: Int?,
+        metadataJson: String? = null,
     ): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
             val body: RequestBody = if (instantDedup) {
@@ -212,6 +213,9 @@ class KeeperApiClient(
             if (instantDedup) reqBuilder.header("X-Instant-Dedup", "true")
             if (width != null && width > 0) reqBuilder.header("X-Width", width.toString())
             if (height != null && height > 0) reqBuilder.header("X-Height", height.toString())
+            if (!metadataJson.isNullOrBlank()) {
+                reqBuilder.header("X-Metadata", escapeJsonAscii(metadataJson))
+            }
 
             http.newCall(reqBuilder.put(body).build()).execute().use { resp ->
                 if (!resp.isSuccessful) {
@@ -245,4 +249,16 @@ class KeeperApiClient(
                 }
             }
         }
+
+    private fun escapeJsonAscii(raw: String): String {
+        val sb = StringBuilder(raw.length)
+        for (ch in raw) {
+            when {
+                ch.code in 0x20..0x7E -> sb.append(ch)
+                ch.code < 0x20 -> sb.append(' ')
+                else -> sb.append("\\u%04x".format(ch.code))
+            }
+        }
+        return sb.toString()
+    }
 }

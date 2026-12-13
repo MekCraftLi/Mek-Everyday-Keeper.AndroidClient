@@ -152,6 +152,7 @@ private fun KeeperMainScaffold() {
     var deviceName by remember { mutableStateOf(initial.deviceName) }
     var wifiOnlyMedia by remember { mutableStateOf(initial.wifiOnlyMedia) }
     var timedScreenshotEnabled by remember { mutableStateOf(initial.timedScreenshotEnabled) }
+    var albumSyncEnabled by remember { mutableStateOf(initial.albumSyncEnabled) }
     var daemonEnabled by remember { mutableStateOf(initial.daemonEnabled) }
 
     var selectedTab by remember { mutableIntStateOf(0) }
@@ -198,6 +199,7 @@ private fun KeeperMainScaffold() {
         timedScreenshotEnabled = timedScreenshotEnabled,
         screenshotIntervalSec = 60,
         daemonEnabled = daemonEnabled,
+        albumSyncEnabled = albumSyncEnabled,
     )
 
     val mediaPermLauncher = rememberLauncherForActivityResult(
@@ -725,6 +727,7 @@ private fun KeeperMainScaffold() {
                 2 -> CaptureScreen(
                     daemonStatus = daemonStatus,
                     timedScreenshotEnabled = timedScreenshotEnabled,
+                    albumSyncEnabled = albumSyncEnabled,
                     wifiOnlyMedia = wifiOnlyMedia,
                     shizukuRunning = shizukuRunning,
                     shizukuGranted = shizukuGranted,
@@ -746,6 +749,10 @@ private fun KeeperMainScaffold() {
                         timedScreenshotEnabled = enabled
                         settingsStore.save(currentSettings())
                     },
+                    onToggleAlbumSync = { enabled ->
+                        albumSyncEnabled = enabled
+                        settingsStore.save(currentSettings())
+                    },
                     onToggleWifiOnly = { enabled ->
                         wifiOnlyMedia = enabled
                         settingsStore.save(currentSettings())
@@ -760,7 +767,7 @@ private fun KeeperMainScaffold() {
                                 try {
                                     val r = SyncWorker.runOnce(context, captureTimedScreenshot = timedScreenshotEnabled)
                                     syncSummaryText = buildString {
-                                        append("采集：事件 ${r.eventsCollected} · 图标 ${r.iconsCollected} · 指标 ${r.metricsCollected} · 截屏 ${r.screenshotsScanned}")
+                                        append("采集：事件 ${r.eventsCollected} · 图标 ${r.iconsCollected} · 指标 ${r.metricsCollected} · 截屏 ${r.screenshotsScanned} · 相册 ${r.photosScanned}")
                                         r.timedCapture?.let { append("\n定时截屏：${it.detail}") }
                                         append("\n已同步：事件 ${r.eventsSynced} · 指标 ${r.metricsSynced} · 实体 ${r.entitiesSynced} · 媒体 ${r.assetsSynced}(秒传 ${r.assetsDeduped})")
                                         if (r.errors.isNotEmpty()) append("\n错误：${r.errors.joinToString("; ")}")

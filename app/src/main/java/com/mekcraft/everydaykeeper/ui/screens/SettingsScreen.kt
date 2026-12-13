@@ -125,7 +125,7 @@ fun SettingsScreen(
                     HorizontalDivider(thickness = 0.5.dp, color = KeeperColors.BorderSubtle)
                     QuietPermissionRow(
                         title = "媒体库读取",
-                        subtitle = if (mediaGranted) "已授权 · 同步系统截屏相册" else "未授权 · 仅影响相册同步",
+                        subtitle = if (mediaGranted) "已授权 · 同步系统截屏与手机相册" else "未授权 · 仅影响相册与截屏扫描",
                         granted = mediaGranted,
                         actionText = "授权",
                         onAction = onGrantMedia,

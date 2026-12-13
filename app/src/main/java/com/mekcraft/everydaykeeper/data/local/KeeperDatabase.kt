@@ -10,6 +10,8 @@ import androidx.room.PrimaryKey
 import androidx.room.Query
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 
 @Entity(tableName = "local_events")
 data class LocalEventEntity(
@@ -59,6 +61,7 @@ data class LocalAssetEntity(
     val height: Int?,
     val capturedAt: Long,
     val synced: Boolean = false,
+    val metadataJson: String? = null,
 )
 
 @Entity(tableName = "sync_cursors")
@@ -126,6 +129,9 @@ interface KeeperDao {
     @Query("SELECT COUNT(*) FROM local_assets WHERE synced = 0")
     suspend fun countUnsyncedAssets(): Int
 
+    @Query("SELECT COUNT(*) FROM local_assets WHERE sha256 = :sha256 LIMIT 1")
+    suspend fun hasAssetSha256(sha256: String): Int
+
     @Query("SELECT value FROM sync_cursors WHERE `key` = :key LIMIT 1")
     suspend fun getCursor(key: String): Long?
 
@@ -156,7 +162,7 @@ interface KeeperDao {
         LocalAssetEntity::class,
         SyncCursorEntity::class,
     ],
-    version = 1,
+    version = 2,
     exportSchema = false,
 )
 abstract class KeeperDatabase : RoomDatabase() {
@@ -166,6 +172,12 @@ abstract class KeeperDatabase : RoomDatabase() {
         @Volatile
         private var instance: KeeperDatabase? = null
 
+        private val MIGRATION_1_2 = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE local_assets ADD COLUMN metadataJson TEXT")
+            }
+        }
+
         fun getInstance(context: Context): KeeperDatabase {
             return instance ?: synchronized(this) {
                 instance ?: Room.databaseBuilder(
@@ -173,6 +185,7 @@ abstract class KeeperDatabase : RoomDatabase() {
                     KeeperDatabase::class.java,
                     "keeper_android.db",
                 )
+                    .addMigrations(MIGRATION_1_2)
                     .setJournalMode(JournalMode.WRITE_AHEAD_LOGGING)
                     .build()
                     .also { instance = it }

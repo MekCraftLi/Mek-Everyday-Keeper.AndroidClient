@@ -96,6 +96,7 @@ data class QueueCounts(
 fun CaptureScreen(
     daemonStatus: DaemonRuntimeStatus,
     timedScreenshotEnabled: Boolean,
+    albumSyncEnabled: Boolean,
     wifiOnlyMedia: Boolean,
     shizukuRunning: Boolean,
     shizukuGranted: Boolean,
@@ -110,6 +111,7 @@ fun CaptureScreen(
     probingNet: Boolean,
     onToggleDaemon: (Boolean) -> Unit,
     onToggleTimedScreenshot: (Boolean) -> Unit,
+    onToggleAlbumSync: (Boolean) -> Unit,
     onToggleWifiOnly: (Boolean) -> Unit,
     onRequestShizuku: () -> Unit,
     onSyncNow: () -> Unit,
@@ -417,6 +419,13 @@ fun CaptureScreen(
                     )
                     HorizontalDivider(thickness = 0.5.dp, color = KeeperColors.BorderSubtle)
                     QuietToggleRow(
+                        title = "自动同步手机相册",
+                        subtitle = "相册照片自动归类为「照片」，与「截屏」分开管理",
+                        checked = albumSyncEnabled,
+                        onCheckedChange = onToggleAlbumSync,
+                    )
+                    HorizontalDivider(thickness = 0.5.dp, color = KeeperColors.BorderSubtle)
+                    QuietToggleRow(
                         title = "仅 Wi-Fi 上传截屏与媒体",
                         subtitle = "蜂窝网络下暂存本地，连入 Wi-Fi 自动补传",
                         checked = wifiOnlyMedia,
@@ -660,6 +669,17 @@ private fun PendingAssetGridTile(
                 Icon(Icons.Rounded.Image, contentDescription = null, tint = KeeperColors.TextMuted)
             }
         }
+        val kindLabel = if (asset.kind == "photo") "照片" else "截屏"
+        Box(
+            modifier = Modifier
+                .align(Alignment.TopStart)
+                .padding(5.dp)
+                .clip(RoundedCornerShape(6.dp))
+                .background(if (asset.kind == "photo") KeeperColors.Primary.copy(alpha = 0.85f) else Color.Black.copy(alpha = 0.65f))
+                .padding(horizontal = 5.dp, vertical = 2.dp),
+        ) {
+            Text(kindLabel, style = MaterialTheme.typography.labelSmall, color = Color.White)
+        }
         Box(
             modifier = Modifier
                 .align(Alignment.BottomEnd)
@@ -745,8 +765,9 @@ private fun PendingAssetPreviewDialog(
                         tint = if (onPrev != null) Color.White else Color.White.copy(alpha = 0.25f),
                     )
                 }
+                val kindLabel = if (asset.kind == "photo") "照片" else "截屏"
                 Text(
-                    text = "${asset.width ?: "?"}×${asset.height ?: "?"} · ${asset.sizeBytes / 1024} KB",
+                    text = "$kindLabel · ${asset.width ?: "?"}×${asset.height ?: "?"} · ${asset.sizeBytes / 1024} KB",
                     color = Color.White.copy(alpha = 0.7f),
                     style = MaterialTheme.typography.labelMedium,
                 )
