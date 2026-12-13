@@ -281,7 +281,7 @@ class SyncWorker(
             val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
             val engine = SyncEngine(
                 dao = dao,
-                api = KeeperApiClient(),
+                api = com.mekcraft.everydaykeeper.data.remote.NetworkClientProvider.apiClient,
                 openAssetStream = { raw ->
                     runCatching {
                         val u = Uri.parse(raw)

@@ -183,7 +183,7 @@ class KeeperDaemonService : Service() {
         stopped.set(true)
         cancelNextAlarm(applicationContext)
         EmbeddedWgManager.stop()
-        CoroutineScope(Dispatchers.IO).launch {
+        scope.launch(Dispatchers.IO) {
             runCatching { ShizukuScreenshotBridge.stopWatchdog() }
         }
         loopJob?.cancel()

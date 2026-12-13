@@ -18,23 +18,29 @@ import android.provider.OpenableColumns
 import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.unit.dp
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Apps
 import androidx.compose.material.icons.rounded.Dashboard
-import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
@@ -48,6 +54,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -74,6 +81,7 @@ import com.mekcraft.everydaykeeper.core.blelock.BtsnoopParser
 import com.mekcraft.everydaykeeper.core.blelock.GattInspectionResult
 import com.mekcraft.everydaykeeper.core.blelock.LockProtocol
 import com.mekcraft.everydaykeeper.core.category.AppClassifier
+import com.mekcraft.everydaykeeper.core.model.JournalEntryPayload
 import com.mekcraft.everydaykeeper.core.model.NetworkDiagnosticResult
 import com.mekcraft.everydaykeeper.core.ulid.Ulid
 import com.mekcraft.everydaykeeper.data.local.AgentSettings
@@ -84,9 +92,19 @@ import com.mekcraft.everydaykeeper.data.local.SavedLockKey
 import com.mekcraft.everydaykeeper.data.local.SavedLockKeyStore
 import com.mekcraft.everydaykeeper.data.local.SettingsStore
 import com.mekcraft.everydaykeeper.data.local.UnlockLogEntry
-import com.mekcraft.everydaykeeper.data.remote.KeeperApiClient
+import com.mekcraft.everydaykeeper.data.remote.NetworkClientProvider
 import com.mekcraft.everydaykeeper.data.remote.RouteManager
 import java.io.File
+import com.mekcraft.everydaykeeper.ui.apps.AppsHubScreen
+import com.mekcraft.everydaykeeper.ui.apps.AppsHubSummary
+import com.mekcraft.everydaykeeper.ui.apps.journal.JournalEditorScreen
+import com.mekcraft.everydaykeeper.ui.apps.journal.JournalHomeScreen
+import com.mekcraft.everydaykeeper.ui.apps.journal.JournalRepository
+import com.mekcraft.everydaykeeper.ui.apps.manga.MangaDetailScreen
+import com.mekcraft.everydaykeeper.ui.apps.manga.MangaLibraryScreen
+import com.mekcraft.everydaykeeper.ui.apps.manga.MangaReaderScreen
+import com.mekcraft.everydaykeeper.ui.apps.manga.MangaStore
+import com.mekcraft.everydaykeeper.ui.navigation.AppSubRoute
 import com.mekcraft.everydaykeeper.ui.screens.CaptureScreen
 import com.mekcraft.everydaykeeper.ui.screens.LockAnalysisScreen
 import com.mekcraft.everydaykeeper.ui.screens.QueueCounts
@@ -142,8 +160,28 @@ private fun KeeperMainScaffold() {
     val app = context.applicationContext as KeeperApp
     val settingsStore = remember { SettingsStore(context) }
     val lockKeyStore = remember { SavedLockKeyStore(context) }
-    val apiClient = remember { KeeperApiClient() }
+    val apiClient = remember { NetworkClientProvider.apiClient }
+    val journalRepo = remember { JournalRepository(context) }
+    val mangaStore = remember { MangaStore() }
+    val subRouteStack = remember { mutableStateListOf<AppSubRoute>() }
+    var editingJournalEntry by remember { mutableStateOf<JournalEntryPayload?>(null) }
+    var journalRefreshSignal by remember { mutableIntStateOf(0) }
+    var journalCount by remember { mutableStateOf<Int?>(null) }
     val scope = rememberCoroutineScope()
+
+    fun pushRoute(route: AppSubRoute) {
+        subRouteStack.add(route)
+    }
+
+    fun popRoute() {
+        if (subRouteStack.isNotEmpty()) {
+            subRouteStack.removeAt(subRouteStack.lastIndex)
+        }
+    }
+
+    BackHandler(enabled = subRouteStack.isNotEmpty()) {
+        popRoute()
+    }
 
     val initial = remember { settingsStore.load() }
     var baseUrl by remember { mutableStateOf(initial.baseUrl) }
@@ -367,9 +405,11 @@ private fun KeeperMainScaffold() {
         }
     }
 
-    // Auto-start BLE nearby lock detection when entering the Door Lock tab (index 1) with saved keys
-    LaunchedEffect(selectedTab, bleGranted, savedLockKeys.size) {
-        if (selectedTab == 1 && bleGranted && savedLockKeys.isNotEmpty() && !bleScanState.scanning && unlockingKeyId == null) {
+    val activeSubRoute = subRouteStack.lastOrNull()
+
+    // Auto-start BLE nearby lock detection when entering the Door Lock sub-screen with saved keys
+    LaunchedEffect(activeSubRoute, bleGranted, savedLockKeys.size) {
+        if (activeSubRoute == AppSubRoute.LockAnalysis && bleGranted && savedLockKeys.isNotEmpty() && !bleScanState.scanning && unlockingKeyId == null) {
             bluetoothEnabled = BleLockScanner.isBluetoothEnabled(context)
             if (bluetoothEnabled) {
                 BleLockScanner.startScan(context)
@@ -380,7 +420,7 @@ private fun KeeperMainScaffold() {
     val destinations = remember {
         listOf(
             NavDestination("今日", Icons.Rounded.Dashboard),
-            NavDestination("门锁", Icons.Rounded.Lock),
+            NavDestination("应用", Icons.Rounded.Apps),
             NavDestination("守护", Icons.Rounded.Shield),
             NavDestination("设置", Icons.Rounded.Settings),
         )
@@ -389,27 +429,29 @@ private fun KeeperMainScaffold() {
     Scaffold(
         containerColor = KeeperColors.Canvas,
         bottomBar = {
-            Column(modifier = Modifier.fillMaxWidth().background(KeeperColors.Surface)) {
-                HorizontalDivider(thickness = 0.5.dp, color = KeeperColors.Border)
-                NavigationBar(
-                    containerColor = KeeperColors.Surface,
-                    contentColor = KeeperColors.TextPrimary,
-                    tonalElevation = 0.dp,
-                ) {
-                    destinations.forEachIndexed { idx, dest ->
-                        NavigationBarItem(
-                            selected = selectedTab == idx,
-                            onClick = { selectedTab = idx },
-                            icon = { Icon(dest.icon, contentDescription = dest.label) },
-                            label = { Text(dest.label) },
-                            colors = NavigationBarItemDefaults.colors(
-                                selectedIconColor = KeeperColors.Primary,
-                                selectedTextColor = KeeperColors.Primary,
-                                indicatorColor = KeeperColors.PrimarySoft,
-                                unselectedIconColor = KeeperColors.TextMuted,
-                                unselectedTextColor = KeeperColors.TextMuted,
-                            ),
-                        )
+            if (activeSubRoute == null) {
+                Column(modifier = Modifier.fillMaxWidth().background(KeeperColors.Surface)) {
+                    HorizontalDivider(thickness = 0.5.dp, color = KeeperColors.Border)
+                    NavigationBar(
+                        containerColor = KeeperColors.Surface,
+                        contentColor = KeeperColors.TextPrimary,
+                        tonalElevation = 0.dp,
+                    ) {
+                        destinations.forEachIndexed { idx, dest ->
+                            NavigationBarItem(
+                                selected = selectedTab == idx,
+                                onClick = { selectedTab = idx },
+                                icon = { Icon(dest.icon, contentDescription = dest.label) },
+                                label = { Text(dest.label) },
+                                colors = NavigationBarItemDefaults.colors(
+                                    selectedIconColor = KeeperColors.Primary,
+                                    selectedTextColor = KeeperColors.Primary,
+                                    indicatorColor = KeeperColors.PrimarySoft,
+                                    unselectedIconColor = KeeperColors.TextMuted,
+                                    unselectedTextColor = KeeperColors.TextMuted,
+                                ),
+                            )
+                        }
                     }
                 }
             }
@@ -420,26 +462,78 @@ private fun KeeperMainScaffold() {
                 .fillMaxSize()
                 .padding(innerPadding),
         ) {
-            when (selectedTab) {
-                0 -> TodayScreen(
-                    model = todayModel,
-                    daemonStatus = daemonStatus,
-                    netDiag = netDiag,
-                    onRefresh = {
-                        scope.launch {
-                            withContext(Dispatchers.IO) {
-                                runCatching {
-                                    UsageCollector(context, app.database.dao()).collect(deviceId)
-                                }
-                            }
-                            refreshDashboardState()
-                            if (authToken.isNotBlank()) runNetDiag(measureBandwidth = false)
-                        }
-                    },
-                    onJumpNetwork = { selectedTab = 2 },
-                )
+            if (activeSubRoute != null) {
+                when (activeSubRoute) {
+                    AppSubRoute.JournalHome -> JournalHomeScreen(
+                        repository = journalRepo,
+                        refreshSignal = journalRefreshSignal,
+                        onBack = { popRoute() },
+                        onCreateNew = {
+                            editingJournalEntry = null
+                            pushRoute(AppSubRoute.JournalEditor(null))
+                        },
+                        onEditEntry = { entry ->
+                            editingJournalEntry = entry
+                            pushRoute(AppSubRoute.JournalEditor(entry.id))
+                        },
+                        onEntriesLoaded = { cnt -> journalCount = cnt },
+                    )
 
-                1 -> LockAnalysisScreen(
+                    is AppSubRoute.JournalEditor -> JournalEditorScreen(
+                        repository = journalRepo,
+                        editingEntry = editingJournalEntry?.takeIf { it.id == activeSubRoute.entryId },
+                        onBack = { popRoute() },
+                        onSaved = {
+                            journalRefreshSignal++
+                            popRoute()
+                        },
+                    )
+
+                    AppSubRoute.MangaRoot -> MangaLibraryScreen(
+                        store = mangaStore,
+                        onBack = { popRoute() },
+                        onOpenManga = { mangaId -> pushRoute(AppSubRoute.MangaDetail(mangaId)) },
+                        onOpenReader = { mangaId, chapterId -> pushRoute(AppSubRoute.MangaReader(mangaId, chapterId)) },
+                    )
+
+                    is AppSubRoute.MangaDetail -> MangaDetailScreen(
+                        store = mangaStore,
+                        mangaId = activeSubRoute.mangaId,
+                        onBack = { popRoute() },
+                        onStartReading = { mangaId, chapterId -> pushRoute(AppSubRoute.MangaReader(mangaId, chapterId)) },
+                    )
+
+                    is AppSubRoute.MangaReader -> MangaReaderScreen(
+                        store = mangaStore,
+                        mangaId = activeSubRoute.mangaId,
+                        initialChapterId = activeSubRoute.chapterId,
+                        onBack = { popRoute() },
+                    )
+
+                    AppSubRoute.LockAnalysis -> Column(modifier = Modifier.fillMaxSize()) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(KeeperColors.Surface)
+                                .padding(horizontal = 8.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            IconButton(onClick = { popRoute() }) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                                    contentDescription = "返回应用",
+                                    tint = KeeperColors.TextPrimary,
+                                )
+                            }
+                            Text(
+                                text = "蓝牙门锁",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = KeeperColors.TextPrimary,
+                            )
+                        }
+                        HorizontalDivider(thickness = 0.5.dp, color = KeeperColors.Border)
+                        Box(modifier = Modifier.weight(1f)) {
+                            LockAnalysisScreen(
                     blePermGranted = bleGranted,
                     bluetoothEnabled = bluetoothEnabled,
                     shizukuReady = shizukuRunning && shizukuGranted,
@@ -723,8 +817,51 @@ private fun KeeperMainScaffold() {
                         }
                     },
                 )
+                        }
+                    }
+                }
+            } else {
+                when (selectedTab) {
+                    0 -> TodayScreen(
+                        model = todayModel,
+                        daemonStatus = daemonStatus,
+                        netDiag = netDiag,
+                        onRefresh = {
+                            scope.launch {
+                                withContext(Dispatchers.IO) {
+                                    runCatching {
+                                        UsageCollector(context, app.database.dao()).collect(deviceId)
+                                    }
+                                }
+                                refreshDashboardState()
+                                if (authToken.isNotBlank()) runNetDiag(measureBandwidth = false)
+                            }
+                        },
+                        onJumpNetwork = { selectedTab = 2 },
+                    )
 
-                2 -> CaptureScreen(
+                    1 -> AppsHubScreen(
+                        summary = AppsHubSummary(
+                            journalCount = journalCount,
+                            hasJournalDraft = journalRepo.loadDraft().isNotEmpty,
+                            savedLockKeyCount = savedLockKeys.size,
+                            mangaSummary = mangaStore.summary(),
+                        ),
+                        onOpenJournal = { pushRoute(AppSubRoute.JournalHome) },
+                        onQuickNewJournal = {
+                            editingJournalEntry = null
+                            pushRoute(AppSubRoute.JournalEditor(null))
+                        },
+                        onOpenManga = { pushRoute(AppSubRoute.MangaRoot) },
+                        onResumeManga = { mangaId, chapterId ->
+                            pushRoute(AppSubRoute.MangaRoot)
+                            pushRoute(AppSubRoute.MangaDetail(mangaId))
+                            pushRoute(AppSubRoute.MangaReader(mangaId, chapterId))
+                        },
+                        onOpenLock = { pushRoute(AppSubRoute.LockAnalysis) },
+                    )
+
+                    2 -> CaptureScreen(
                     daemonStatus = daemonStatus,
                     timedScreenshotEnabled = timedScreenshotEnabled,
                     albumSyncEnabled = albumSyncEnabled,
@@ -875,6 +1012,7 @@ private fun KeeperMainScaffold() {
                         blePermLauncher.launch(BleLockScanner.requiredBlePermissions())
                     },
                 )
+                }
             }
         }
     }

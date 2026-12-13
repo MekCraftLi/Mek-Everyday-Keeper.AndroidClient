@@ -3,10 +3,16 @@ package com.mekcraft.everydaykeeper.data.remote
 import com.mekcraft.everydaykeeper.core.model.IngestEntitiesRequest
 import com.mekcraft.everydaykeeper.core.model.IngestEventsRequest
 import com.mekcraft.everydaykeeper.core.model.IngestMetricsRequest
+import com.mekcraft.everydaykeeper.core.model.JournalDeleteResponse
+import com.mekcraft.everydaykeeper.core.model.JournalEntryPayload
+import com.mekcraft.everydaykeeper.core.model.JournalListResponse
+import com.mekcraft.everydaykeeper.core.model.JournalUpsertRequest
+import com.mekcraft.everydaykeeper.core.model.JournalUpsertResponse
 import com.mekcraft.everydaykeeper.core.model.NetProbeResponse
 import com.mekcraft.everydaykeeper.core.model.NetworkDiagnosticResult
 import com.mekcraft.everydaykeeper.core.model.ServerStatusResponse
 import com.mekcraft.everydaykeeper.core.model.TailscalePeerInfo
+import java.net.URLEncoder
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
@@ -147,6 +153,104 @@ class KeeperApiClient(
 
     suspend fun postEntities(baseUrl: String, token: String, payload: IngestEntitiesRequest): Result<Unit> =
         postGzipJson("${baseUrl.trimEnd('/')}/api/v1/ingest/entities", token, json.encodeToString(payload))
+
+    suspend fun listJournal(
+        baseUrl: String,
+        token: String,
+        fromMs: Long,
+        toMs: Long,
+        limit: Int = 100,
+        query: String = "",
+    ): Result<List<JournalEntryPayload>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val qPart = if (query.isNotBlank()) {
+                "&q=${URLEncoder.encode(query.trim(), "UTF-8")}"
+            } else {
+                ""
+            }
+            val url = "${baseUrl.trimEnd('/')}/api/v1/journal?from=$fromMs&to=$toMs&limit=$limit$qPart"
+            val req = Request.Builder()
+                .url(url)
+                .header("Authorization", "Bearer $token")
+                .get()
+                .build()
+            http.newCall(req).execute().use { resp ->
+                val body = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    error("HTTP ${resp.code}: $body")
+                }
+                json.decodeFromString<JournalListResponse>(body).entries
+            }
+        }
+    }
+
+    suspend fun createJournal(
+        baseUrl: String,
+        token: String,
+        payload: JournalUpsertRequest,
+    ): Result<JournalEntryPayload> = withContext(Dispatchers.IO) {
+        runCatching {
+            val reqBody = json.encodeToString(payload)
+                .toRequestBody("application/json; charset=utf-8".toMediaType())
+            val req = Request.Builder()
+                .url("${baseUrl.trimEnd('/')}/api/v1/journal")
+                .header("Authorization", "Bearer $token")
+                .post(reqBody)
+                .build()
+            http.newCall(req).execute().use { resp ->
+                val body = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    error("HTTP ${resp.code}: $body")
+                }
+                json.decodeFromString<JournalUpsertResponse>(body).entry
+            }
+        }
+    }
+
+    suspend fun updateJournal(
+        baseUrl: String,
+        token: String,
+        entryId: String,
+        payload: JournalUpsertRequest,
+    ): Result<JournalEntryPayload> = withContext(Dispatchers.IO) {
+        runCatching {
+            val reqBody = json.encodeToString(payload)
+                .toRequestBody("application/json; charset=utf-8".toMediaType())
+            val req = Request.Builder()
+                .url("${baseUrl.trimEnd('/')}/api/v1/journal/$entryId")
+                .header("Authorization", "Bearer $token")
+                .put(reqBody)
+                .build()
+            http.newCall(req).execute().use { resp ->
+                val body = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    error("HTTP ${resp.code}: $body")
+                }
+                json.decodeFromString<JournalUpsertResponse>(body).entry
+            }
+        }
+    }
+
+    suspend fun deleteJournal(
+        baseUrl: String,
+        token: String,
+        entryId: String,
+    ): Result<Boolean> = withContext(Dispatchers.IO) {
+        runCatching {
+            val req = Request.Builder()
+                .url("${baseUrl.trimEnd('/')}/api/v1/journal/$entryId")
+                .header("Authorization", "Bearer $token")
+                .delete()
+                .build()
+            http.newCall(req).execute().use { resp ->
+                val body = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    error("HTTP ${resp.code}: $body")
+                }
+                json.decodeFromString<JournalDeleteResponse>(body).deleted
+            }
+        }
+    }
 
     suspend fun headAssetExists(baseUrl: String, token: String, sha256: String): Result<Boolean> =
         withContext(Dispatchers.IO) {

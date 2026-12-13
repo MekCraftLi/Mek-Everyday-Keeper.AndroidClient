@@ -115,3 +115,40 @@ data class NetworkDiagnosticResult(
     val tailscale: TailscalePeerInfo = TailscalePeerInfo(),
     val measuredAtMs: Long = System.currentTimeMillis(),
 )
+
+@Serializable
+data class JournalEntryPayload(
+    val id: String = "",
+    val title: String = "",
+    @SerialName("body_md") val bodyMd: String = "",
+    @SerialName("occurred_at") val occurredAt: Long = 0L,
+    @SerialName("created_at") val createdAt: Long = 0L,
+    @SerialName("updated_at") val updatedAt: Long = 0L,
+    val tags: List<String> = emptyList(),
+)
+
+@Serializable
+data class JournalListResponse(
+    val count: Int = 0,
+    val entries: List<JournalEntryPayload> = emptyList(),
+)
+
+@Serializable
+data class JournalUpsertRequest(
+    val id: String? = null,
+    val title: String = "",
+    @SerialName("body_md") val bodyMd: String,
+    @SerialName("occurred_at") val occurredAt: Long = 0L,
+    val tags: List<String> = emptyList(),
+)
+
+@Serializable
+data class JournalUpsertResponse(
+    val entry: JournalEntryPayload,
+)
+
+@Serializable
+data class JournalDeleteResponse(
+    val deleted: Boolean = false,
+    val id: String = "",
+)
